@@ -13,6 +13,12 @@ add_executable(ito_tests
     common.hpp
 )
 
+SET(ITO_USE_IO_URING ON)
+if (ITO_USE_IO_URING)
+    target_sources(ito_tests PRIVATE test_io_uring.cpp)
+    target_link_libraries(ito_tests PRIVATE -luring)
+endif()
+
 target_link_libraries(ito_tests
     PRIVATE
         ito
