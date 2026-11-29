@@ -107,9 +107,10 @@
 //     };
 // }; // namespace ito::io::tcp
 //
-
+// ===================================================================================
 #pragma once
 
+#include "ito/details/ready_node.hpp"
 #include "ito/loop.hpp"
 
 #include <ito/assert.hpp>
@@ -122,7 +123,7 @@
 
 namespace ito::io::tcp
 {
-    class uring_driver
+    class uring_driver final : private ito::details::intrusive_ready_node
     {
     private:
         struct io_awaible_base
@@ -188,8 +189,8 @@ namespace ito::io::tcp
                         // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
                         reinterpret_cast<uint64_t>(static_cast<io_awaible_base*>(this))
                     );
-                    driver->m_inflight += 1;
-                    driver->ensure_scheduled();
+                    if (driver->m_inflight++ == 0)
+                        driver->schedule_self();
                 }
             };
             return awaitable{std::forward<TFn>(fn), this};
@@ -223,39 +224,34 @@ namespace ito::io::tcp
             return *queue;
         }
 
-        void ensure_scheduled()
+        void run() noexcept override
         {
-            if (m_callback)
-                return;
+            ITO_ENSURE(io_uring_submit(&m_ring) >= 0);
 
-            m_callback.emplace(ito::loop::current().schedule([&]() noexcept {
-                ITO_ENSURE(io_uring_submit(&m_ring) >= 0);
+            struct io_uring_cqe* cqe{};
+            unsigned             head{};
+            size_t               count{};
 
-                m_callback.reset();
+            io_uring_for_each_cqe(&m_ring, head, cqe)
+            {
+                auto* data = reinterpret_cast<io_awaible_base*>(cqe->user_data); // NOLINT
+                ITO_ENSURE(data);
+                data->on_resolve(cqe->res);
+                count++;
+            }
 
-                struct io_uring_cqe* cqe{};
-                unsigned             head{};
-                size_t               count{};
-                io_uring_for_each_cqe(&m_ring, head, cqe)
-                {
-                    auto* data = reinterpret_cast<io_awaible_base*>(cqe->user_data); // NOLINT
-                    ITO_ENSURE(data);
-                    data->on_resolve(cqe->res);
-                    count++;
-                }
+            io_uring_cq_advance(&m_ring, count);
 
-                io_uring_cq_advance(&m_ring, count);
+            m_inflight -= count;
 
-                m_inflight -= count;
-
-                if (m_inflight)
-                    ensure_scheduled();
-            }));
+            if (m_inflight)
+                schedule_self();
         }
 
+        void schedule_self() { ito::details::loop_internals::schedule(ito::loop::current(), *this); }
+
     private:
-        io_uring                               m_ring{};
-        std::optional<ito::scheduled_callback> m_callback{};
-        size_t                                 m_inflight{};
+        io_uring m_ring{};
+        size_t   m_inflight{};
     };
 }; // namespace ito::io::tcp

@@ -132,8 +132,8 @@ ito::coro<void> coro_tcp()
 
 int main()
 {
-    ito::loop{}.run_until_complete(coro_tcp());
-    // raw_tcp();
+    // ito::loop{}.run_until_complete(coro_tcp());
+    raw_tcp();
 }
 
 
@@ -147,4 +147,38 @@ THREADS:
 ~/Coding/ito main *10 !2 ?2 ❯ valkey-benchmark -p 8888 -t PING -q -n 1000 -c 1000 20:02:33 WARNING: Could not fetch server CONFIG
 PING_INLINE: 71428.57 requests per second, p50=6.983 msec
 PING_MBULK: 100000.00 requests per second, p50=5.455 msec
+
+
+CORO:
+~/Coding/ito try_uring_v2 *10 !1 ❯ valkey-benchmark -p 8888 -t PING -q -n 1000 -c 1000
+WARNING: Could not fetch server CONFIG
+PING_INLINE: 90909.09 requests per second, p50=5.287 msec
+PING_MBULK: 142857.14 requests per second, p50=3.871 msec
+
+~/Coding/ito try_uring_v2 *10 !1 ❯ valkey-benchmark -p 8888 -t PING -q -n 1000 -c 1000
+WARNING: Could not fetch server CONFIG
+PING_INLINE: 90909.09 requests per second, p50=5.775 msec
+PING_MBULK: 142857.14 requests per second, p50=3.839 msec
+
+~/Coding/ito try_uring_v2 *10 !1 ❯ valkey-benchmark -p 8888 -t PING -q -n 1000 -c 1000
+WARNING: Could not fetch server CONFIG
+PING_INLINE: 90909.09 requests per second, p50=5.527 msec
+PING_MBULK: 124999.99 requests per second, p50=4.263 msec
+
+
+OPTIMIED AWAITABLE:
+~/C/ito try_uring_v2 *10 !2 ❯ valkey-benchmark -p 8888 -t PING -q -n 1000 -c 1000
+WARNING: Could not fetch server CONFIG
+PING_INLINE: 90909.09 requests per second, p50=5.367 msec
+PING_MBULK: 124999.99 requests per second, p50=3.871 msec
+
+~/Coding/ito try_uring_v2 *10 !2 ❯ valkey-benchmark -p 8888 -t PING -q -n 1000 -c 1000
+WARNING: Could not fetch server CONFIG
+PING_INLINE: 90909.09 requests per second, p50=5.279 msec
+PING_MBULK: 124999.99 requests per second, p50=3.783 msec
+
+~/Coding/ito try_uring_v2 *10 !2 ❯ valkey-benchmark -p 8888 -t PING -q -n 1000 -c 1000
+WARNING: Could not fetch server CONFIG
+PING_INLINE: 90909.09 requests per second, p50=5.335 msec
+PING_MBULK: 124999.99 requests per second, p50=3.959 msec
 */
