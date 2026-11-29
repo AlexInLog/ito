@@ -94,7 +94,11 @@ namespace ito::details::utils
             ITO_ASSERT(!empty());
 
             auto& n = *m_sentinel.m_next;
-            n.unlink();
+            // The front node's predecessor is always the sentinel.
+            m_sentinel.m_next = n.m_next;
+            n.m_next->m_prev  = &m_sentinel;
+            n.m_next          = &n;
+            n.m_prev          = &n;
             return n;
         }
 

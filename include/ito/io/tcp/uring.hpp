@@ -131,10 +131,10 @@ namespace ito::io::tcp
             bool await_ready() noexcept { return false; }
             auto await_resume() { return m_result; }
 
-            auto on_resolve(int value)
+            auto on_resolve(int value, ito::loop& loop)
             {
                 m_result = value;
-                ito::details::loop_internals::schedule(ito::loop::current(), *std::exchange(m_continuation, nullptr));
+                ito::details::loop_internals::schedule(loop, *std::exchange(m_continuation, nullptr));
             }
 
             ito::details::intrusive_ready_node* m_continuation{};
@@ -236,7 +236,7 @@ namespace ito::io::tcp
             {
                 auto* data = reinterpret_cast<io_awaible_base*>(cqe->user_data); // NOLINT
                 ITO_ENSURE(data);
-                data->on_resolve(cqe->res);
+                data->on_resolve(cqe->res, m_loop);
                 count++;
             }
 
@@ -248,10 +248,11 @@ namespace ito::io::tcp
                 schedule_self();
         }
 
-        void schedule_self() { ito::details::loop_internals::schedule(ito::loop::current(), *this); }
+        void schedule_self() { ito::details::loop_internals::schedule(m_loop, *this); }
 
     private:
-        io_uring m_ring{};
-        size_t   m_inflight{};
+        io_uring   m_ring{};
+        size_t     m_inflight{};
+        ito::loop& m_loop = ito::loop::current();
     };
 }; // namespace ito::io::tcp
