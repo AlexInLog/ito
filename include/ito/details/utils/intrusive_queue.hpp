@@ -80,6 +80,7 @@ namespace ito::details::utils
 
         // queue: m_sentinel.m_next is the front, m_sentinel.m_prev the back; empty means the sentinel points at itself
         [[nodiscard]] bool empty() const noexcept { return !m_sentinel.is_linked(); }
+        [[nodiscard]] bool has_one() const noexcept { return m_sentinel.m_next == m_sentinel.m_prev && !empty(); }
 
     protected:
         void push_back_impl(intrusive_queue_node& n) noexcept

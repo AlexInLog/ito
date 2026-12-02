@@ -119,7 +119,9 @@
 #include <netinet/in.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <coroutine>
+#include <cstdint>
 
 namespace ito::io::tcp
 {
@@ -156,12 +158,48 @@ namespace ito::io::tcp
         };
 
     public:
+        struct pump_stats
+        {
+            std::uint64_t passes{};
+            std::uint64_t empty_passes{};
+            std::uint64_t completions{};
+            std::uint64_t wait_calls{};
+            std::uint64_t cq_ready_at_wait{};
+        };
+
+        enum class wait_mode
+        {
+            when_idle,
+            cq_first,
+            split,
+            drain_first,
+            poll
+        };
+
+        enum class cq_mode
+        {
+            snapshot,
+            peek_each
+        };
+
         uring_driver(const uring_driver&)            = delete;
         uring_driver(uring_driver&&)                 = delete;
         uring_driver& operator=(const uring_driver&) = delete;
         uring_driver& operator=(uring_driver&&)      = delete;
 
-        explicit uring_driver(size_t queue_size = 4096) { ITO_ENSURE(io_uring_queue_init(queue_size, &m_ring, 0) >= 0); }
+        // Optional counters are updated on the loop thread. The sink must outlive the driver.
+        explicit uring_driver(
+            size_t      queue_size = 4096,
+            pump_stats* stats      = nullptr,
+            wait_mode   mode       = wait_mode::when_idle,
+            cq_mode     cq         = cq_mode::snapshot
+        )
+            : m_stats{stats}
+            , m_wait_mode{mode}
+            , m_cq_mode{cq}
+        {
+            ITO_ENSURE(io_uring_queue_init(queue_size, &m_ring, 0) >= 0);
+        }
         ~uring_driver() noexcept { io_uring_queue_exit(&m_ring); }
 
         template<typename TFn>
@@ -189,8 +227,7 @@ namespace ito::io::tcp
                         // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
                         reinterpret_cast<uint64_t>(static_cast<io_awaible_base*>(this))
                     );
-                    if (driver->m_inflight++ == 0)
-                        driver->schedule_self();
+                    driver->on_sqe_prepared();
                 }
             };
             return awaitable{std::forward<TFn>(fn), this};
@@ -212,6 +249,36 @@ namespace ito::io::tcp
         }
 
     private:
+        class submit_node final : public ito::details::intrusive_ready_node
+        {
+        public:
+            explicit submit_node(uring_driver& driver) noexcept
+                : m_driver{driver}
+            {
+            }
+
+            void run(bool) noexcept override
+            {
+                auto&     ring      = m_driver.m_ring;
+                const int submitted = io_uring_submit(&ring);
+                ITO_ENSURE(submitted >= 0 || submitted == -EINTR);
+                if (io_uring_sq_ready(&ring) != 0)
+                    ito::details::loop_internals::schedule(m_driver.m_loop, *this);
+            }
+
+        private:
+            uring_driver& m_driver;
+        };
+
+        void on_sqe_prepared() noexcept
+        {
+            // One queued submit node can flush all SQEs prepared before it runs.
+            if (m_wait_mode == wait_mode::split && !m_submit.is_linked())
+                ito::details::loop_internals::schedule(m_loop, m_submit);
+            if (m_inflight++ == 0)
+                schedule_self();
+        }
+
         io_uring_sqe& get_queue()
         {
             auto* queue = io_uring_get_sqe(&m_ring);
@@ -221,26 +288,86 @@ namespace ito::io::tcp
                 queue = io_uring_get_sqe(&m_ring);
             }
             ITO_ENSURE(queue);
+
             return *queue;
         }
 
-        void run() noexcept override
+        void resolve(const io_uring_cqe& cqe) noexcept
         {
-            ITO_ENSURE(io_uring_submit(&m_ring) >= 0);
+            auto* data = reinterpret_cast<io_awaible_base*>(cqe.user_data); // NOLINT
+            ITO_ENSURE(data);
+            data->on_resolve(cqe.res, m_loop);
+        }
 
-            struct io_uring_cqe* cqe{};
-            unsigned             head{};
-            size_t               count{};
-
+        size_t drain_snapshot() noexcept
+        {
+            io_uring_cqe* cqe{};
+            unsigned      head{};
+            size_t        count{};
             io_uring_for_each_cqe(&m_ring, head, cqe)
             {
-                auto* data = reinterpret_cast<io_awaible_base*>(cqe->user_data); // NOLINT
-                ITO_ENSURE(data);
-                data->on_resolve(cqe->res, m_loop);
-                count++;
+                resolve(*cqe);
+                ++count;
+            }
+            io_uring_cq_advance(&m_ring, count);
+            return count;
+        }
+
+        size_t drain_peek(io_uring_cqe* cqe, int result) noexcept
+        {
+            constexpr size_t batch_limit = 128;
+            size_t           count{};
+            while (result == 0)
+            {
+                resolve(*cqe);
+                io_uring_cqe_seen(&m_ring, cqe);
+                if (++count == batch_limit)
+                    return count;
+                result = io_uring_peek_cqe(&m_ring, &cqe);
+            }
+            ITO_ENSURE(result == -EAGAIN || result == -EINTR);
+            return count;
+        }
+
+        void run(bool may_block) noexcept override
+        {
+            const bool           drain_first        = m_wait_mode == wait_mode::drain_first;
+            const bool           submit_after_drain = drain_first && io_uring_sq_ready(&m_ring) != 0;
+            const bool           can_wait           = may_block && m_wait_mode != wait_mode::poll && m_inflight != 0 && !submit_after_drain;
+            const bool           cq_ready = can_wait && (m_wait_mode == wait_mode::cq_first || m_stats) && io_uring_cq_ready(&m_ring) != 0;
+            const bool           wait     = can_wait && !(m_wait_mode == wait_mode::cq_first && cq_ready);
+            struct io_uring_cqe* cqe{};
+            int                  cqe_result{};
+            if (m_wait_mode == wait_mode::split || drain_first)
+            {
+                // A separate submit node or pending SQEs in drain-first mode preclude waiting here.
+                cqe_result = wait ? io_uring_wait_cqe(&m_ring, &cqe) : io_uring_peek_cqe(&m_ring, &cqe);
+                ITO_ENSURE(cqe_result == 0 || cqe_result == -EINTR || (!wait && cqe_result == -EAGAIN));
+            }
+            else
+            {
+                const int submitted = wait ? io_uring_submit_and_wait(&m_ring, 1) : io_uring_submit(&m_ring);
+                ITO_ENSURE(submitted >= 0 || submitted == -EINTR);
+                if (m_cq_mode == cq_mode::peek_each)
+                    cqe_result = io_uring_peek_cqe(&m_ring, &cqe);
             }
 
-            io_uring_cq_advance(&m_ring, count);
+            const auto count = m_cq_mode == cq_mode::peek_each ? drain_peek(cqe, cqe_result) : drain_snapshot();
+
+            if (submit_after_drain)
+            {
+                const int submitted = io_uring_submit(&m_ring);
+                ITO_ENSURE(submitted >= 0 || submitted == -EINTR);
+            }
+
+            if (m_stats)
+            {
+                ++m_stats->passes;
+                m_stats->empty_passes += (count == 0);
+                m_stats->completions += count;
+                m_stats->wait_calls += wait;
+                m_stats->cq_ready_at_wait += cq_ready;
+            }
 
             m_inflight -= count;
 
@@ -251,8 +378,12 @@ namespace ito::io::tcp
         void schedule_self() { ito::details::loop_internals::schedule(m_loop, *this); }
 
     private:
-        io_uring   m_ring{};
-        size_t     m_inflight{};
-        ito::loop& m_loop = ito::loop::current();
+        io_uring    m_ring{};
+        size_t      m_inflight{};
+        ito::loop&  m_loop = ito::loop::current();
+        pump_stats* m_stats{};
+        wait_mode   m_wait_mode{};
+        cq_mode     m_cq_mode{};
+        submit_node m_submit{*this};
     };
 }; // namespace ito::io::tcp

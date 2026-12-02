@@ -13,6 +13,7 @@
 #include <chrono>
 #include <concepts>
 #include <coroutine>
+#include <cstddef>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -63,7 +64,7 @@ namespace ito
 
         // Runs a moved-out copy, so the captures are released as soon as the callback returns rather than when the
         // scheduled_callback dies, and the callback may destroy its own scheduled_callback while it runs.
-        void run() noexcept override
+        void run(bool) noexcept override
         {
             auto callback = std::move(m_callback);
             callback();
@@ -232,13 +233,36 @@ namespace ito
                     }
                 }
 
+                if (m_dispatch_fifo && m_timers.empty())
+                {
+                    auto& node = m_queue.pop_front();
+                    node.run(m_queue.empty());
+                    continue;
+                }
+
                 // Runs only the entries ready when this tick started (including the timers just moved in);
                 // anything they schedule waits for the next tick, so timers are checked once per tick.
                 // Stops as soon as `h` is done: the rest of the tick stays queued for a later run.
-                m_queue.consume([&h](details::intrusive_ready_node& node) noexcept {
-                    node.run();
-                    return !h.done();
-                });
+                if (m_check_wait_at_dispatch)
+                {
+                    const bool may_block = m_extra_wait_hints && m_timers.empty() && m_queue.has_one();
+                    m_queue.consume([this, &h, may_block](details::intrusive_ready_node& node) noexcept {
+                        // The only remaining entry must be the tick marker. Work after it also precludes waiting.
+                        const bool can_wait = m_timers.empty() && m_queue.has_one();
+                        if (can_wait && !may_block && m_extra_wait_hints)
+                            ++*m_extra_wait_hints;
+                        node.run(can_wait);
+                        return !h.done();
+                    });
+                }
+                else
+                {
+                    const bool may_block = m_timers.empty() && m_queue.has_one();
+                    m_queue.consume([&h, may_block](details::intrusive_ready_node& node) noexcept {
+                        node.run(may_block);
+                        return !h.done();
+                    });
+                }
             }
         }
 
@@ -246,6 +270,9 @@ namespace ito
         details::utils::intrusive_queue<details::intrusive_ready_node> m_queue{};
         // sorted by deadline, earliest first; equal deadlines fire in the order they were set
         details::utils::intrusive_queue<details::timer_node> m_timers{};
+        bool                                                 m_check_wait_at_dispatch{};
+        bool                                                 m_dispatch_fifo{};
+        std::size_t*                                         m_extra_wait_hints{};
     };
 } // namespace ito
 
@@ -253,6 +280,19 @@ namespace ito::details
 {
     struct loop_internals
     {
+        // Optional experiment. The counter, when supplied, must outlive the loop.
+        static void check_wait_at_dispatch(loop& l, std::size_t* extra_wait_hints = nullptr) noexcept
+        {
+            l.m_check_wait_at_dispatch = true;
+            l.m_extra_wait_hints       = extra_wait_hints;
+        }
+
+        static void dispatch_fifo(loop& l) noexcept
+        {
+            check_wait_at_dispatch(l);
+            l.m_dispatch_fifo = true;
+        }
+
         // Queues `node` to run on a later tick. Can't fail: queuing only links the node.
         static void schedule(loop& l, intrusive_ready_node& node) noexcept { l.m_queue.push_back(node); }
     };

@@ -14,7 +14,8 @@ namespace ito::details
         intrusive_ready_node& operator=(const intrusive_ready_node&) = delete;
         intrusive_ready_node& operator=(intrusive_ready_node&&)      = delete;
 
-        virtual void run() noexcept = 0;
+        // may_block is true only when no other ready nodes or pending timers need servicing.
+        virtual void run(bool may_block) noexcept = 0;
 
     protected:
         intrusive_ready_node() noexcept                       = default;

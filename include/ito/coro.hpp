@@ -117,7 +117,7 @@ namespace ito
 
             // Overridden here, in the concrete promise type, because from_promise() needs the coroutine's actual
             // promise object: calling it on a base subobject would be UB.
-            void run() noexcept override { std::coroutine_handle<promise_type>::from_promise(*this).resume(); }
+            void run(bool) noexcept override { std::coroutine_handle<promise_type>::from_promise(*this).resume(); }
         };
 
         auto operator co_await() &&

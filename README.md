@@ -201,6 +201,77 @@ ctest --preset sanitize
 Benchmarks live in `benchmarks/` and run via Google Benchmarks but patched by [codspeed.io](https://codspeed.io/). CI tracks results over time and posts
 regressions as PR comments. Historical results at [codspeed](https://app.codspeed.io/AlexInLog/ito)
 
+The `bm_coroutine_dispatch` benchmarks compare ito's internal ready queue with standalone Asio's
+`co_await asio::post` at 1, 8, and 64 coroutines. Conan supplies Asio for benchmark builds.
+
+```bash
+cmake --preset benchmarks
+cmake --build --preset build --target ito_benchmarks
+./build/bin/ito_benchmarks --benchmark_filter=bm_coroutine_dispatch
+```
+
+On Linux with liburing installed, `ito_example_tcp_server` accepts `ito` (the default), `asio`, or `raw`.
+The coroutine variants both use io_uring on one event-loop thread. Run one server at a time on port 8888.
+
+```bash
+cmake --preset release -DITO_BUILD_EXAMPLES=ON
+cmake --build --preset build --target ito_example_tcp_server
+./build/bin/ito_example_tcp_server asio
+```
+
+The `ito` driver can wait for a completion when it is the only ready node and there are no pending
+timers. Use `ito-poll` to compare against continuous polling. Use `ito-stats` to count pump passes,
+empty passes, drained completions, and calls to the wait path. Each stats line covers one group of
+overlapping client connections, from the first accept to the last disconnect.
+
+Compare `ito` with `ito-cq-first` to test draining already-visible completions without requesting
+a wait. Both use the same ring setup flags. In `ito-stats` and `ito-cq-first-stats`,
+`cq_ready_at_wait` counts passes eligible to wait that already had a visible completion.
+
+Compare `ito` with `ito-split` to test scheduling SQE submission separately from CQE draining
+and waiting. Use `ito-split-stats` to inspect the completion pump counters.
+
+Compare `ito` with `ito-msg` to test `RECVMSG` and `SENDMSG` with a single buffer per SQE.
+
+Compare `ito` with `ito-late` to test checking whether the driver may block at dispatch time.
+`ito-late-stats` reports `extra_wait_hints`, the number of times the loop allowed a node to wait
+when the tick-start check would have withheld permission.
+
+`ito-combined` enables separate SQE submission, single-buffer `RECVMSG` and `SENDMSG`, and the
+dispatch-time wait check together. Use `ito-combined-stats` to inspect the pump counters.
+
+`ito-drain-first` drains available CQEs before submitting pending SQEs. The continuations it queues
+run after submission. Use `ito-drain-first-stats` for pump counters.
+
+`ito-peek` and `ito-split-peek` read CQEs using `io_uring_peek_cqe()` and
+`io_uring_cqe_seen()` with a cap of 128 CQEs per pass. Compare them with `ito` and `ito-split`
+respectively to isolate how the CQ is read.
+
+Compare `ito-combined-peek` and `ito-fifo` to isolate ready-queue dispatch. Both use separate
+submission, per-CQE peeking, single-buffer message SQEs, and a wait check at dispatch.
+`ito-fifo` dispatches one node at a time when there are no pending timers.
+
+### Automated TCP loopback comparison
+
+On Linux with liburing, Python 3, and `taskset`, build the client and server in a dedicated build
+directory, then run the comparison from the repository root.
+
+```bash
+cmake --preset benchmarks -B build/tcp-loopback -DITO_BUILD_EXAMPLES=ON
+cmake --build build/tcp-loopback --target ito_tcp_loopback_client ito_example_tcp_server
+python3 benchmarks/run_tcp_loopback.py --bin-dir build/tcp-loopback/bin
+```
+
+The runner starts each server on an ephemeral loopback port. Each persistent connection sends a
+one-byte request and validates the full reply before sending again. The default compares `ito`,
+`ito-combined`, and `asio` at 1 and 64 connections across three rounds, rotating the startup order.
+Each run warms up for one second and measures for five seconds. The output includes per-run
+throughput, p99 round-trip latency, server CPU per reply from `/proc`, and client CPU utilization.
+Median rows summarize each metric across runs.
+
+Use `--modes ito ito` for an A/A check and `--cpus 2 4` to select server and client logical CPUs on
+distinct physical cores. The actual CPU IDs depend on your machine.
+
 ## License
 
 [MIT](LICENSE)
