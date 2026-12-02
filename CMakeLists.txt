@@ -160,6 +160,12 @@ endif()
 if(ITO_BUILD_TESTS)
     set(CONAN_INSTALL_ARGS "${CONAN_INSTALL_ARGS};-o ito/*:with_tests=True")
 endif()
+if(ITO_BUILD_BENCHMARKS)
+    set(CONAN_INSTALL_ARGS "${CONAN_INSTALL_ARGS};-o ito/*:with_benchmarks=True")
+endif()
+if(ITO_BUILD_EXAMPLES AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(CONAN_INSTALL_ARGS "${CONAN_INSTALL_ARGS};-o ito/*:with_tcp_server=True")
+endif()
 
 
 # ── Library ────────────────────────────────────────────────────────────────────
@@ -207,6 +213,8 @@ if(ITO_BUILD_TESTS)
 endif()
 
 if (ITO_BUILD_BENCHMARKS)
+    find_package(asio CONFIG REQUIRED)
+
     set(BENCHMARK_DOWNLOAD_DEPENDENCIES ON CACHE BOOL "" FORCE)
     set(BENCHMARK_ENABLE_GTEST_TESTS OFF CACHE BOOL "" FORCE)
     set(BENCHMARK_ENABLE_WERROR OFF CACHE BOOL "" FORCE)

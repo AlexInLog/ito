@@ -1,6 +1,7 @@
 #include "common.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/trompeloeil.hpp>
 #include <ito/async/future.hpp>
 #include <ito/async/sleep.hpp>
@@ -383,4 +384,85 @@ TEST_CASE("moving a queued scheduled_callback keeps its place in the queue")
         co_return;
     }());
     REQUIRE(order == std::vector<int>{1, 2, 3});
+}
+
+TEST_CASE("the blocking hint respects ready work and timers")
+{
+    struct probe_node final : ito::details::intrusive_ready_node
+    {
+        explicit probe_node(ito::async::promise<bool> result)
+            : result{std::move(result)}
+        {
+        }
+
+        void run(bool may_block) noexcept override { result.set_result(may_block); }
+
+        ito::async::promise<bool> result;
+    };
+
+    enum class dispatch
+    {
+        tick_start,
+        tick_dispatch,
+        fifo
+    };
+    const auto policy          = GENERATE(dispatch::tick_start, dispatch::tick_dispatch, dispatch::fifo);
+    bool       ready_before    = false;
+    bool       ready_after     = false;
+    bool       ready_next_tick = false;
+    bool       pending_timer   = false;
+    SECTION("sole ready node") { }
+    SECTION("another ready node precedes the probe")
+    {
+        ready_before = true;
+    }
+    SECTION("another ready node follows the probe")
+    {
+        ready_after = true;
+    }
+    SECTION("an earlier node queues work behind the tick marker")
+    {
+        ready_next_tick = true;
+    }
+    SECTION("a timer is pending when the probe runs")
+    {
+        pending_timer = true;
+    }
+
+    ito::loop loop{};
+    if (policy == dispatch::fifo)
+        ito::details::loop_internals::dispatch_fifo(loop);
+    else if (policy == dispatch::tick_dispatch)
+        ito::details::loop_internals::check_wait_at_dispatch(loop);
+    auto [result, future] = ito::async::promise<bool>::create();
+    probe_node probe{std::move(result)};
+
+    const auto may_block = loop.run_until_complete([&]() -> ito::coro<bool> {
+        std::optional<ito::task<void>>         sleeper;
+        std::optional<ito::scheduled_callback> callback;
+        std::optional<ito::scheduled_callback> next_tick;
+        if (pending_timer)
+        {
+            sleeper.emplace(loop.create_task([]() -> ito::coro<> {
+                co_await ito::loop::sleep_for(std::chrono::hours{1});
+            }()));
+            callback.emplace(loop.schedule([&]() noexcept { ito::details::loop_internals::schedule(loop, probe); }));
+        }
+        else
+        {
+            if (ready_before || ready_next_tick)
+            {
+                callback.emplace(loop.schedule([&]() noexcept {
+                    if (ready_next_tick)
+                        next_tick.emplace(loop.schedule([]() noexcept { }));
+                }));
+            }
+            ito::details::loop_internals::schedule(loop, probe);
+            if (ready_after)
+                callback.emplace(loop.schedule([]() noexcept { }));
+        }
+        co_return co_await std::move(future);
+    }());
+
+    REQUIRE(may_block == (!ready_after && !ready_next_tick && !pending_timer && (!ready_before || policy != dispatch::tick_start)));
 }
