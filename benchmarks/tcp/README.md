@@ -69,6 +69,8 @@ For comparisons, start the reference server in its own terminal.
 build/bin/ito_tcp_bench server 9000
 # Or start the epoll reference server on the same port.
 build/bin/ito_tcp_bench server-epoll 9000
+# Or start ito's coroutine epoll server.
+build/bin/ito_tcp_bench server-ito-epoll 9000
 # Or start the Asio coroutine server.
 build/bin/ito_tcp_bench server-asio 9000
 ```
@@ -86,10 +88,13 @@ done
 ```
 
 Use the same client with any IPv4 TCP server that echoes the input byte stream
-unchanged and sets TCP_NODELAY on accepted connections. All three servers
-bind to loopback. The blocking server uses one thread per connection. The
-single-threaded epoll server uses level-triggered readiness and one 4 KiB
+unchanged and sets TCP_NODELAY on accepted connections. All servers bind to
+loopback. The blocking server uses one thread per connection. The
+single-threaded raw epoll server uses level-triggered readiness and one 4 KiB
 buffer per connection. It watches for writes only while an echo is pending.
+The ito server runs one coroutine per connection, with the same 4 KiB buffer.
+Its edge-triggered driver currently polls with a zero timeout on each loop
+tick, including when all connections are idle.
 The Asio server runs one `io_context` on the main thread, with a coroutine
 per connection and a 4 KiB buffer in each coroutine.
 The client uses one blocking worker per connection. Each sends a request and

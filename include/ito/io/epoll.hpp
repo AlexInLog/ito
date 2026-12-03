@@ -4,7 +4,6 @@
 #include <ito/assert.hpp>
 #include <ito/coro.hpp>
 #include <ito/details/ready_node.hpp>
-#include <ito/exceptions.hpp>
 #include <ito/loop.hpp>
 #include <netinet/in.h>
 #include <sys/epoll.h>
@@ -12,7 +11,14 @@
 #include <unistd.h>
 
 #include <array>
+#include <cerrno>
+#include <cstdint>
 #include <cstring>
+#include <optional>
+#include <span>
+#include <string_view>
+#include <system_error>
+#include <type_traits>
 #include <utility>
 
 namespace ito::io
@@ -89,7 +95,12 @@ namespace ito::io
             }
 
             ~io_operation() noexcept { op_ptr() = nullptr; }
-            bool await_ready() noexcept { return on_wait_done(); }
+
+            bool await_ready()
+            {
+                ITO_ENSURE(!op_ptr());
+                return try_complete();
+            }
 
             template<std::derived_from<ito::details::base_promise_type> Promise>
             void await_suspend(std::coroutine_handle<Promise> h) noexcept
@@ -101,13 +112,21 @@ namespace ito::io
                 ptr = this;
             }
 
-            [[nodiscard]] TRes await_resume() const { return TRes{m_result}; }
+            [[nodiscard]] TRes await_resume()
+            {
+                if (m_error)
+                    throw std::system_error(m_error, std::generic_category());
+                return TRes{m_result};
+            }
 
         private:
             void on_wait_done() noexcept override
             {
                 if (try_complete())
+                {
+                    op_ptr() = nullptr;
                     ito::details::loop_internals::schedule(ito::loop::current(), *std::exchange(m_continuation, nullptr));
+                }
             }
             bool try_complete() noexcept
             {
@@ -125,7 +144,8 @@ namespace ito::io
                     if (error == EAGAIN || error == EWOULDBLOCK)
                         return false;
 
-                    // throw ito::exceptions::ito_exception{"Invalid code"};
+                    m_error = error;
+                    return true;
                 }
             }
 
@@ -136,7 +156,8 @@ namespace ito::io
             TFn                            m_fn;
             descriptor_state&              m_state;
             details::intrusive_ready_node* m_continuation{};
-            int                            m_result = -1;
+            std::invoke_result_t<TFn, int> m_result;
+            int                            m_error{};
             bool                           m_is_write;
         };
 
@@ -159,12 +180,35 @@ namespace ito::io
 
             ~socket() { m_driver.unregister_descriptor(m_state); }
 
-            auto accept(sockaddr* addr, socklen_t* len, int flags = 1)
+            // Borrowed handle. The socket retains ownership.
+            [[nodiscard]] int native_handle() const noexcept { return *m_state.desc; }
+
+            // The socket and supplied storage must outlive the await. One read-side
+            // operation (accept or recv) and one send can be pending at a time.
+            auto accept(sockaddr* addr, socklen_t* len, int flags = 0)
             {
                 auto fn = [=](int fd) {
                     return ::accept4(fd, addr, len, flags | SOCK_NONBLOCK | SOCK_CLOEXEC);
                 };
                 return io_operation<decltype(fn), descriptor>{m_state, false, std::move(fn)};
+            }
+
+            // A receive can be short. Zero on a nonempty buffer means EOF.
+            auto recv(std::span<char> buffer)
+            {
+                auto fn = [buffer](int fd) {
+                    return ::recv(fd, buffer.data(), buffer.size(), 0);
+                };
+                return io_operation<decltype(fn), ssize_t>{m_state, false, std::move(fn)};
+            }
+
+            // A send can be short. The caller retains the unsent suffix.
+            auto send(std::span<const char> buffer)
+            {
+                auto fn = [buffer](int fd) {
+                    return ::send(fd, buffer.data(), buffer.size(), MSG_NOSIGNAL);
+                };
+                return io_operation<decltype(fn), ssize_t>{m_state, true, std::move(fn)};
             }
 
         private:
@@ -186,17 +230,17 @@ namespace ito::io
 
         descriptor bind(std::string_view host, uint16_t port)
         {
-            auto socket_fd = ::socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-            ITO_ENSURE(socket_fd >= 0);
+            descriptor socket_fd{::socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0)};
+            ITO_ENSURE(socket_fd);
 
             sockaddr_in socket_info{};
             socket_info.sin_family = AF_INET;
             socket_info.sin_port   = htons(port);
             ITO_ENSURE(parse_ip(AF_INET, host, &socket_info.sin_addr));
 
-            ITO_ENSURE(::bind(socket_fd, reinterpret_cast<sockaddr*>(&socket_info), sizeof(socket_info)) >= 0); // NOLINT
-            ITO_ENSURE(::listen(socket_fd, SOMAXCONN) >= 0);
-            return descriptor{socket_fd};
+            ITO_ENSURE(::bind(*socket_fd, reinterpret_cast<sockaddr*>(&socket_info), sizeof(socket_info)) >= 0); // NOLINT
+            ITO_ENSURE(::listen(*socket_fd, SOMAXCONN) >= 0);
+            return socket_fd;
         }
 
     private:
@@ -231,9 +275,9 @@ namespace ito::io
             if (!state.desc)
                 return;
 
-            epoll_event event{};
-            event.events = EPOLLIN | EPOLLOUT | EPOLLET | EPOLLRDHUP;
-            ITO_ENSURE(epoll_ctl(*m_epoll, EPOLL_CTL_DEL, *state.desc, &event));
+            const auto result = epoll_ctl(*m_epoll, EPOLL_CTL_DEL, *state.desc, nullptr);
+            ITO_ASSERT(result == 0);
+            static_cast<void>(result);
         }
 
         class wait_node final : public ito::details::intrusive_ready_node
@@ -252,11 +296,11 @@ namespace ito::io
                     auto                        count = epoll_wait(*m_fd, events.data(), static_cast<int>(events.size()), 0);
                     if (count < 0 && errno == EINTR)
                         continue;
-                    // if (count < 0)
-                    //     throw ito::exceptions::ito_exception{"Broken epoll_wait"};
-                    for (size_t i = 0; i < static_cast<size_t>(count); ++i)
+                    ITO_ASSERT(count >= 0);
+                    for (int i = 0; i < count; ++i)
                     {
-                        const auto& event = events[i]; // NOLINT(cppcoreguidelines-pro-bounds-constant-array-index)
+                        const auto& event =
+                            events[static_cast<std::size_t>(i)]; // NOLINT(cppcoreguidelines-pro-bounds-constant-array-index)
                         if (event.events & (EPOLLIN | EPOLLRDHUP | EPOLLERR | EPOLLHUP))
                             process_operation(static_cast<descriptor_state*>(event.data.ptr)->read_op);
 
@@ -265,13 +309,15 @@ namespace ito::io
                     }
                     break;
                 }
+
+                ito::details::loop_internals::schedule(ito::loop::current(), *this);
             }
 
         private:
-            void process_operation(io_operation_base*& op)
+            static void process_operation(io_operation_base* op)
             {
-                if (auto ptr = std::exchange(op, nullptr))
-                    ptr->on_wait_done();
+                if (op)
+                    op->on_wait_done();
             }
 
         private:

@@ -66,7 +66,7 @@ def smoke(executable, server_executable, mode):
                 if peer.recv(1):
                     raise RuntimeError("unexpected data after echo")
 
-            if mode in ("server-epoll", "server-asio"):
+            if mode in ("server-epoll", "server-asio", "server-ito-epoll"):
                 check_backpressure(int(port))
 
             for connections, size in WORKLOADS:
@@ -120,6 +120,7 @@ if __name__ == "__main__":
     servers = [
         ("Blocking", args.executable, "server"),
         ("epoll", args.executable, "server-epoll"),
+        ("ito epoll", args.executable, "server-ito-epoll"),
         ("Asio epoll", args.executable, "server-asio"),
     ]
     if args.asio_uring:

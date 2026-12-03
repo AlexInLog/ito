@@ -1,7 +1,7 @@
 #include "asio_server.hpp"
 
-// #include <ito/io/epoll.hpp>
 #include <arpa/inet.h>
+#include <ito/io/epoll.hpp>
 #include <netinet/tcp.h>
 #include <sys/epoll.h>
 #include <sys/socket.h>
@@ -19,6 +19,7 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <list>
 #include <optional>
 #include <span>
 #include <sstream>
@@ -139,6 +140,15 @@ namespace
         }
     }
 
+    void announce_port(int fd)
+    {
+        sockaddr_in local{};
+        socklen_t   length = sizeof(local);
+        if (getsockname(fd, reinterpret_cast<sockaddr*>(&local), &length) < 0)
+            socket_error("getsockname");
+        std::cout << ntohs(local.sin_port) << std::endl;
+    }
+
     socket_fd listen_on(int port, int flags = 0)
     {
         auto      listener = make_socket(flags);
@@ -151,10 +161,7 @@ namespace
             socket_error("bind");
         if (listen(listener.get(), SOMAXCONN) < 0)
             socket_error("listen");
-        socklen_t length = sizeof(local);
-        if (getsockname(listener.get(), endpoint, &length) < 0)
-            socket_error("getsockname");
-        std::cout << ntohs(local.sin_port) << std::endl;
+        announce_port(listener.get());
         return listener;
     }
 
@@ -259,6 +266,63 @@ namespace
                         peers.erase(peer);
                 }
             }
+        }
+    }
+
+    struct ito_connection
+    {
+        std::optional<ito::task<void>>         task;
+        std::optional<ito::scheduled_callback> cleanup;
+    };
+
+    ito::coro<> serve_ito_peer(
+        ito::io::epoll_driver&              driver,
+        ito::io::epoll_driver::descriptor   accepted,
+        std::list<ito_connection>&          connections,
+        std::list<ito_connection>::iterator connection
+    )
+    {
+        try
+        {
+            ito::io::epoll_driver::socket peer{driver, std::move(accepted)};
+            set_no_delay(peer.native_handle());
+            std::array<char, 4096> buffer;
+            while (const auto count = co_await peer.recv(buffer))
+            {
+                std::span<const char> remaining = std::span{buffer}.first(static_cast<std::size_t>(count));
+                while (!remaining.empty())
+                {
+                    const auto sent = co_await peer.send(remaining);
+                    if (sent == 0)
+                        throw std::runtime_error("send made no progress");
+                    remaining = remaining.subspan(static_cast<std::size_t>(sent));
+                }
+            }
+        }
+        catch (const std::exception& error)
+        {
+            std::cerr << "ito echo connection failed: " << error.what() << '\n';
+        }
+        // Defer erasing the entry until its coroutine has returned.
+        connection->cleanup.emplace(ito::loop::current().schedule([&connections, connection]() noexcept {
+            connections.erase(connection);
+        }));
+    }
+
+    ito::coro<> run_ito_epoll_server(int port)
+    {
+        ito::io::epoll_driver         driver;
+        ito::io::epoll_driver::socket listener{driver, driver.bind("127.0.0.1", static_cast<std::uint16_t>(port))};
+        announce_port(listener.native_handle());
+
+        std::list<ito_connection> connections;
+        for (;;)
+        {
+            auto       accepted   = co_await listener.accept(nullptr, nullptr);
+            const auto connection = connections.emplace(connections.end());
+            connection->task.emplace(
+                ito::loop::current().create_task(serve_ito_peer(driver, std::move(accepted), connections, connection))
+            );
         }
     }
 
@@ -424,6 +488,12 @@ int main(int argc, char** argv)
             run_asio_server(number(argv[2], 0, 65535));
             return EXIT_SUCCESS;
         }
+        if (argc == 3 && std::string_view{argv[1]} == "server-ito-epoll")
+        {
+            ito::loop loop;
+            loop.run_until_complete(run_ito_epoll_server(number(argv[2], 0, 65535)));
+            return EXIT_SUCCESS;
+        }
         if ((argc == 7 || argc == 8) && std::string_view{argv[1]} == "client")
         {
             const auto remote = address(argv[2], number(argv[3], 1, 65535));
@@ -434,6 +504,7 @@ int main(int argc, char** argv)
         std::cerr << "Usage: " << argv[0] << " server PORT\n"
                   << "       " << argv[0] << " server-epoll PORT\n"
                   << "       " << argv[0] << " server-asio PORT\n"
+                  << "       " << argv[0] << " server-ito-epoll PORT\n"
                   << "       " << argv[0] << " client IPV4 PORT CONNECTIONS PAYLOAD_BYTES SECONDS [SERVER_PID]\n";
     }
     catch (const std::exception& error)

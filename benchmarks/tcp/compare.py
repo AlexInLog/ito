@@ -162,6 +162,7 @@ def main():
     servers = [
         ("Blocking", args.executable, "server"),
         ("Raw epoll", args.executable, "server-epoll"),
+        ("ito epoll", args.executable, "server-ito-epoll"),
         ("Asio epoll", args.executable, "server-asio"),
     ]
     if args.asio_uring:
