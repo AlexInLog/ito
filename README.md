@@ -175,6 +175,7 @@ Useful CMake options:
 |------------------------|---------|----------------------------------|
 | `ITO_BUILD_TESTS`      | `OFF`   | Build the test suite            |
 | `ITO_BUILD_BENCHMARKS` | `OFF`   | Build the benchmark suite       |
+| `ITO_BUILD_TCP_BENCHMARKS` | `OFF` | Build the Linux TCP loopback benchmark |
 | `ITO_BUILD_EXAMPLES`   | `OFF`   | Build the examples              |
 
 Requires a C++20-capable compiler.
@@ -200,6 +201,9 @@ ctest --preset sanitize
 
 Benchmarks live in `benchmarks/` and run via Google Benchmarks but patched by [codspeed.io](https://codspeed.io/). CI tracks results over time and posts
 regressions as PR comments. Historical results at [codspeed](https://app.codspeed.io/AlexInLog/ito)
+
+Use the `tcp-benchmarks` preset for the standalone Linux TCP echo benchmark.
+See the [TCP benchmark instructions](benchmarks/tcp/README.md).
 
 ## License
 

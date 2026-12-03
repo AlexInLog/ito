@@ -28,7 +28,7 @@ namespace ito::details
     // One pending sleep. It lives in the sleep's awaitable, in the sleeping frame, and points at that frame's promise:
     // a frame destroys the awaitable, unlinking the timer, before its promise, so the pointer never dangles. Cancelling
     // a sleep is just destroying its frame.
-    struct timer_node : utils::intrusive_queue_node
+    struct timer_node final : utils::intrusive_queue_node
     {
         explicit timer_node(std::chrono::steady_clock::time_point deadline) noexcept
             : deadline{deadline}

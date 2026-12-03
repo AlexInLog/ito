@@ -15,6 +15,7 @@ Checks:
     - 'google-explicit-constructor'
     - '-modernize-use-ranges'
     - '-clang-analyzer-core.CallAndMessage'
+    - '-cppcoreguidelines-avoid-const-or-ref-data-members'
 WarningsAsErrors: '*'
 ExtraArgs:
     - '-std=c++20'

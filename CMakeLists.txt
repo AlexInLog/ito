@@ -43,6 +43,7 @@ endif(CCACHE)
 # -- Options ---------------------------------
 option(ITO_BUILD_TESTS "Build tests" OFF)
 option(ITO_BUILD_BENCHMARKS "Build benchmarks" OFF)
+option(ITO_BUILD_TCP_BENCHMARKS "Build the Linux TCP loopback benchmark" OFF)
 option(ITO_BUILD_EXAMPLES "Build examples" OFF)
 
 option(ITO_ENABLE_ASAN "Enable AddressSanitizer" OFF)
@@ -160,6 +161,9 @@ endif()
 if(ITO_BUILD_TESTS)
     set(CONAN_INSTALL_ARGS "${CONAN_INSTALL_ARGS};-o ito/*:with_tests=True")
 endif()
+if(ITO_BUILD_TCP_BENCHMARKS)
+    list(APPEND CONAN_INSTALL_ARGS -o "ito/*:with_tcp_benchmarks=True")
+endif()
 
 
 # ── Library ────────────────────────────────────────────────────────────────────
@@ -204,6 +208,13 @@ if(ITO_BUILD_TESTS)
             COMMAND ${CMAKE_COMMAND} -E rm -f ${ITO_TEST_RESULTS_DIR}/*.profraw
             COMMENT "Generating coverage report"
         )
+endif()
+
+if(ITO_BUILD_TCP_BENCHMARKS)
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        message(FATAL_ERROR "ITO_BUILD_TCP_BENCHMARKS requires Linux")
+    endif()
+    add_subdirectory(benchmarks/tcp)
 endif()
 
 if (ITO_BUILD_BENCHMARKS)
