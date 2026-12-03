@@ -236,6 +236,7 @@ namespace ito
                 // anything they schedule waits for the next tick, so timers are checked once per tick.
                 // Stops as soon as `h` is done: the rest of the tick stays queued for a later run.
                 m_queue.consume([&h](details::intrusive_ready_node& node, bool is_last) noexcept {
+                    // TODO: check for timers
                     node.run(is_last);
                     return !h.done();
                 });

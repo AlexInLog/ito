@@ -550,3 +550,19 @@ int main(int argc, char** argv)
 // Raw epoll            10,000         0   1,068.74     1,034.95      0.3        1      5.10      8.71
 // ito epoll            10,000         0   1,084.39     1,057.64      0.3        1      5.15      8.84
 // Asio epoll           10,000         0   1,091.71     1,056.86      0.5        1      5.56      9.10
+//
+//
+// CHECK FOR AVAILABLE
+// Saturation | 128 connections | 64 B
+// Server               Echoes/s   p99 RTT us  CPU us/echo
+// Blocking              204,616     1,198.34         3.51
+// Raw epoll             280,936       475.13         2.17
+// ito epoll             268,755       492.48         2.27
+// Asio epoll            246,138       543.35         2.64
+//
+// Fixed load | 256 open | 16 active | 1000 req/s | burst 1 | 64 B
+// Server              On time    Missed     p99 us  p99 send us    CPU %  Threads   RSS MiB   VSZ MiB
+// Blocking             10,000         0   1,070.49     1,035.99      0.3      257      7.30   4104.81
+// Raw epoll             9,999         1   1,080.14     1,052.71      0.2        1      5.07      8.71
+// ito epoll            10,000         0   1,077.24     1,043.35      0.3        1      5.16      8.84
+// Asio epoll           10,000         0   1,086.41     1,056.85      0.3        1      5.55      9.10
