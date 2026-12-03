@@ -513,3 +513,40 @@ int main(int argc, char** argv)
     }
     return EXIT_FAILURE;
 }
+
+
+// ORIGINAL
+// Saturation | 128 connections | 64 B
+// Server               Echoes/s   p99 RTT us  CPU us/echo
+// Blocking              222,757     1,190.22         3.19
+// Raw epoll             344,142       488.14         1.72
+// ito epoll             328,391       514.59         1.83
+// Asio epoll            297,954       576.36         2.12
+//
+// Fixed load | 256 open | 16 active | 1000 req/s | burst 1 | 64 B
+// Server              On time    Missed     p99 us  p99 send us    CPU %  Threads   RSS MiB   VSZ MiB
+// Blocking             10,000         0   1,091.00     1,053.15      0.4      257      7.20   4104.81
+// Raw epoll            10,000         0   1,080.98     1,054.15      0.4        1      5.10      8.71
+// ito epoll            10,000         0   1,082.10     1,053.35     99.7        1      5.17      8.84
+// Asio epoll           10,000         0   1,082.09     1,035.77      0.5        1      5.56      9.10
+// ~/Coding/ito try_epoll *10 !5 ❯ git status
+//
+//
+// AFTER BLOCK WAIT
+//
+// python3 benchmarks/tcp/compare.py build/bin/ito_tcp_bench --server-cpu 0 --client-cpu 1,2,3      23:22:45
+// Server CPU 0 | client CPUs 1,2,3 | 10 s per run
+//
+// Saturation | 128 connections | 64 B
+// Server               Echoes/s   p99 RTT us  CPU us/echo
+// Blocking              206,877     1,266.51         3.46
+// Raw epoll             288,323       526.66         2.08
+// ito epoll             257,017       779.88         2.27
+// Asio epoll            258,457       593.98         2.49
+//
+// Fixed load | 256 open | 16 active | 1000 req/s | burst 1 | 64 B
+// Server              On time    Missed     p99 us  p99 send us    CPU %  Threads   RSS MiB   VSZ MiB
+// Blocking             10,000         0   1,094.33     1,058.24      0.4      257      7.27   4104.81
+// Raw epoll            10,000         0   1,068.74     1,034.95      0.3        1      5.10      8.71
+// ito epoll            10,000         0   1,084.39     1,057.64      0.3        1      5.15      8.84
+// Asio epoll           10,000         0   1,091.71     1,056.86      0.5        1      5.56      9.10

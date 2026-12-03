@@ -73,8 +73,24 @@ namespace ito::io
         {
             descriptor desc;
 
+            bool read_available{};
+            bool write_available{};
+
             io_operation_base* read_op{};
             io_operation_base* write_op{};
+
+            void process_read()
+            {
+                read_available = true;
+                if (auto ptr = std::exchange(read_op, nullptr))
+                    ptr->on_wait_done();
+            }
+            void process_write()
+            {
+                write_available = true;
+                if (auto ptr = std::exchange(write_op, nullptr))
+                    ptr->on_wait_done();
+            }
         };
 
         template<typename TFn, typename TRes = int>
@@ -130,6 +146,10 @@ namespace ito::io
             }
             bool try_complete() noexcept
             {
+                auto& available = m_is_write ? m_state.write_available : m_state.read_available;
+                if (!available)
+                    return false;
+
                 while (true)
                 {
                     m_result = m_fn(*m_state.desc);
@@ -142,7 +162,10 @@ namespace ito::io
                         continue;
 
                     if (error == EAGAIN || error == EWOULDBLOCK)
+                    {
+                        available = false;
                         return false;
+                    }
 
                     m_error = error;
                     return true;
@@ -288,12 +311,12 @@ namespace ito::io
             {
             }
 
-            void run() noexcept override
+            void run(bool may_block) noexcept override
             {
                 while (true)
                 {
                     std::array<epoll_event, 64> events{};
-                    auto                        count = epoll_wait(*m_fd, events.data(), static_cast<int>(events.size()), 0);
+                    auto count = epoll_wait(*m_fd, events.data(), static_cast<int>(events.size()), may_block ? -1 : 0);
                     if (count < 0 && errno == EINTR)
                         continue;
                     ITO_ASSERT(count >= 0);
@@ -302,22 +325,15 @@ namespace ito::io
                         const auto& event =
                             events[static_cast<std::size_t>(i)]; // NOLINT(cppcoreguidelines-pro-bounds-constant-array-index)
                         if (event.events & (EPOLLIN | EPOLLRDHUP | EPOLLERR | EPOLLHUP))
-                            process_operation(static_cast<descriptor_state*>(event.data.ptr)->read_op);
+                            static_cast<descriptor_state*>(event.data.ptr)->process_read();
 
                         if (event.events & (EPOLLOUT | EPOLLERR | EPOLLHUP))
-                            process_operation(static_cast<descriptor_state*>(event.data.ptr)->write_op);
+                            static_cast<descriptor_state*>(event.data.ptr)->process_write();
                     }
                     break;
                 }
 
                 ito::details::loop_internals::schedule(ito::loop::current(), *this);
-            }
-
-        private:
-            static void process_operation(io_operation_base* op)
-            {
-                if (op)
-                    op->on_wait_done();
             }
 
         private:

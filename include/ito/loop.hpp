@@ -63,7 +63,7 @@ namespace ito
 
         // Runs a moved-out copy, so the captures are released as soon as the callback returns rather than when the
         // scheduled_callback dies, and the callback may destroy its own scheduled_callback while it runs.
-        void run() noexcept override
+        void run(bool) noexcept override
         {
             auto callback = std::move(m_callback);
             callback();
@@ -235,8 +235,8 @@ namespace ito
                 // Runs only the entries ready when this tick started (including the timers just moved in);
                 // anything they schedule waits for the next tick, so timers are checked once per tick.
                 // Stops as soon as `h` is done: the rest of the tick stays queued for a later run.
-                m_queue.consume([&h](details::intrusive_ready_node& node) noexcept {
-                    node.run();
+                m_queue.consume([&h](details::intrusive_ready_node& node, bool is_last) noexcept {
+                    node.run(is_last);
                     return !h.done();
                 });
             }
