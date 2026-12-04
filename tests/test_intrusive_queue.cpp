@@ -192,6 +192,29 @@ TEST_CASE("consume on an empty intrusive queue doesn't call the callback")
     REQUIRE(queue.empty());
 }
 
+TEST_CASE("consume leaves work queued by the only node for the next tick")
+{
+    ito::details::utils::intrusive_queue<node> queue{};
+    node                                       first{1};
+    node                                       added{2};
+    queue.push_back(first);
+
+    size_t calls = 0;
+    queue.consume([&](node& current, bool queue_empty) {
+        ++calls;
+        REQUIRE(&current == &first);
+        REQUIRE(queue_empty);
+        queue.push_back(first);
+        queue.push_back(added);
+        return true;
+    });
+
+    REQUIRE(calls == 1);
+    REQUIRE(&queue.pop_front() == &first);
+    REQUIRE(&queue.pop_front() == &added);
+    REQUIRE(queue.empty());
+}
+
 TEST_CASE("consume visits only the nodes queued when it started")
 {
     ito::details::utils::intrusive_queue<node> queue{};

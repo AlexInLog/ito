@@ -159,9 +159,18 @@ namespace ito::details::utils
             if (empty())
                 return;
 
+            auto& first = static_cast<T&>(pop_front_impl());
+            if (empty())
+            {
+                fn(first, true);
+                return;
+            }
+
             // the marker isn't a T, so compare before casting; on early exit or a throw its destructor unlinks it
             intrusive_queue_node marker{};
             push_back_impl(marker);
+            if (!fn(first, false))
+                return;
 
             for (;;)
             {
