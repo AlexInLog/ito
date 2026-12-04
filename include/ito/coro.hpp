@@ -6,6 +6,7 @@
 #include <ito/exceptions.hpp>
 #include <ito/fwd.hpp>
 
+#include <chrono>
 #include <coroutine>
 #include <exception>
 #include <utility>
@@ -117,7 +118,10 @@ namespace ito
 
             // Overridden here, in the concrete promise type, because from_promise() needs the coroutine's actual
             // promise object: calling it on a base subobject would be UB.
-            void run(bool) noexcept override { std::coroutine_handle<promise_type>::from_promise(*this).resume(); }
+            void run(std::optional<std::chrono::steady_clock::time_point>) noexcept override
+            {
+                std::coroutine_handle<promise_type>::from_promise(*this).resume();
+            }
         };
 
         auto operator co_await() &&

@@ -12,6 +12,7 @@
 
 #include <array>
 #include <cerrno>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <optional>
@@ -311,12 +312,29 @@ namespace ito::io
             {
             }
 
-            void run(bool may_block) noexcept override
+            void run(std::optional<std::chrono::steady_clock::time_point> could_block_till) noexcept override
             {
                 while (true)
                 {
                     std::array<epoll_event, 64> events{};
-                    auto count = epoll_wait(*m_fd, events.data(), static_cast<int>(events.size()), may_block ? -1 : 0);
+                    std::chrono::milliseconds   timeout{};
+                    if (!could_block_till.has_value())
+                        timeout = std::chrono::milliseconds::zero();
+                    else if (could_block_till.value() == std::chrono::steady_clock::time_point{})
+                        timeout = std::chrono::milliseconds{-1};
+                    else
+                    {
+                        auto diff = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            could_block_till.value() - std::chrono::steady_clock::now()
+                        );
+                        timeout = std::max(diff, std::chrono::milliseconds::zero());
+                    }
+                    auto count = epoll_wait(
+                        *m_fd,
+                        events.data(),
+                        static_cast<int>(events.size()),
+                        static_cast<int>(std::min(timeout.count(), static_cast<decltype(timeout.count())>(std::numeric_limits<int>::max())))
+                    );
                     if (count < 0 && errno == EINTR)
                         continue;
                     ITO_ASSERT(count >= 0);
