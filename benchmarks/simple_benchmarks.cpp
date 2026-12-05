@@ -153,6 +153,23 @@ static void bm_resolve_future_inside_signal(benchmark::State& state)
 }
 BENCHMARK(bm_resolve_future_inside_signal);
 
+static void bm_await_future_after_promise_destroy(benchmark::State& state)
+{
+    ito::loop loop{};
+    for (auto _ : state)
+    {
+        benchmark::DoNotOptimize(loop.run_until_complete([]() -> ito::coro<int> {
+            auto f = []() {
+                auto [promise, f] = ito::async::promise<int>::create();
+                promise.set_result(10);
+                return std::move(f);
+            }();
+            co_return co_await std::move(f);
+        }()));
+    }
+}
+BENCHMARK(bm_await_future_after_promise_destroy);
+
 static void bm_start_task_inside_coro_and_await(benchmark::State& state)
 {
     ito::loop loop{};
@@ -275,3 +292,29 @@ static void bm_nested_coro_chain(benchmark::State& state)
     state.SetItemsProcessed(state.iterations() * state.range(0));
 }
 BENCHMARK(bm_nested_coro_chain)->Arg(16);
+
+
+// Benchmark                                                Time             CPU   Iterations
+// ------------------------------------------------------------------------------------------
+// bm_creation_of_coro                                   14.2 ns         14.2 ns     49200838
+// bm_call_noop_coro                                     17.4 ns         17.4 ns     40223412
+// bm_call_soon_before_noop_coro                         23.1 ns         23.1 ns     29727273
+// bm_call_noop_coro_as_child                            33.7 ns         33.7 ns     20797866
+// bm_call_coro_calling_function                         17.5 ns         17.5 ns     40049662
+// bm_resolve_future_before_await                        20.4 ns         20.4 ns     32686148
+// bm_resolve_future_inside_signal                       34.5 ns         34.5 ns     19842901
+// bm_await_future_after_promise_destroy                 21.7 ns         21.7 ns     32491193
+// bm_start_task_inside_coro_and_await                   36.6 ns         36.6 ns     19145509
+// bm_start_two_tasks_inside_coro_and_await_second       42.2 ns         42.2 ns     16668095
+// bm_fan_out_tasks/16                                    328 ns          328 ns      2139489 items_per_second=48.7667M/s
+// bm_fan_out_tasks/1024                                21138 ns        21138 ns        32793 items_per_second=48.443M/s
+// bm_ping_pong_tasks/16                                  564 ns          564 ns      1359382 items_per_second=56.7108M/s
+// bm_ping_pong_tasks/1024                              30765 ns        30765 ns        22767 items_per_second=66.5689M/s
+// bm_cancel_tasks_before_start/16                        298 ns          298 ns      2313086 items_per_second=53.7792M/s
+// bm_cancel_tasks_before_start/1024                    17811 ns        17807 ns        38836 items_per_second=57.5039M/s
+// bm_call_soon_burst/16                                  166 ns          166 ns      4237827 items_per_second=96.415M/s
+// bm_call_soon_burst/1024                               9168 ns         9165 ns        76415 items_per_second=111.732M/s
+// bm_nested_coro_chain/16                                337 ns          337 ns      1973621 items_per_second=47.4228M/s
+// bm_baseline_unique_ptr                                12.3 ns         11.9 ns     60906639
+// bm_small_std_function                                 1.36 ns         1.36 ns    505853447
+// bm_big_std_function                                   25.9 ns         25.8 ns     27675641
