@@ -149,26 +149,40 @@ namespace ito::details::utils
 
         // Pops and passes to fn, in order, only the nodes queued when consume() was called; nodes pushed meanwhile, including a
         // re-pushed one, stay queued for the next call. A node is unlinked before fn sees it, so returning false (or throwing)
-        // stops after that node and leaves the rest at the front. fn must not pop, consume or move this queue: the marker
+        // stops after that node and leaves the rest at the front. The second argument is true if the queue has no
+        // work left, including nodes added during this call. fn must not pop, consume or move this queue: the marker
         // would be popped or left behind.
         template<typename Fn>
-            requires std::is_invocable_r_v<bool, Fn, T&>
+            requires std::is_invocable_r_v<bool, Fn, T&, bool>
         void consume(Fn&& fn) // NOLINT(cppcoreguidelines-missing-std-forward)
         {
             if (empty())
                 return;
 
+            auto& first = static_cast<T&>(pop_front_impl());
+            if (empty())
+            {
+                fn(first, true);
+                return;
+            }
+
             // the marker isn't a T, so compare before casting; on early exit or a throw its destructor unlinks it
             intrusive_queue_node marker{};
             push_back_impl(marker);
+            if (!fn(first, false))
+                return;
 
-            while (true)
+            for (;;)
             {
                 auto& node = pop_front_impl();
                 if (&node == &marker)
                     return;
 
-                if (!fn(static_cast<T&>(node)))
+                const bool end_of_tick = &front_impl() == &marker;
+                if (end_of_tick)
+                    pop_front_impl();
+
+                if (!fn(static_cast<T&>(node), end_of_tick && empty()) || end_of_tick)
                     return;
             }
         }

@@ -13,6 +13,7 @@
 #include <chrono>
 #include <concepts>
 #include <coroutine>
+#include <optional>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -28,7 +29,7 @@ namespace ito::details
     // One pending sleep. It lives in the sleep's awaitable, in the sleeping frame, and points at that frame's promise:
     // a frame destroys the awaitable, unlinking the timer, before its promise, so the pointer never dangles. Cancelling
     // a sleep is just destroying its frame.
-    struct timer_node : utils::intrusive_queue_node
+    struct timer_node final : utils::intrusive_queue_node
     {
         explicit timer_node(std::chrono::steady_clock::time_point deadline) noexcept
             : deadline{deadline}
@@ -63,7 +64,7 @@ namespace ito
 
         // Runs a moved-out copy, so the captures are released as soon as the callback returns rather than when the
         // scheduled_callback dies, and the callback may destroy its own scheduled_callback while it runs.
-        void run() noexcept override
+        void run(std::optional<std::chrono::steady_clock::time_point>) noexcept override
         {
             auto callback = std::move(m_callback);
             callback();
@@ -235,8 +236,11 @@ namespace ito
                 // Runs only the entries ready when this tick started (including the timers just moved in);
                 // anything they schedule waits for the next tick, so timers are checked once per tick.
                 // Stops as soon as `h` is done: the rest of the tick stays queued for a later run.
-                m_queue.consume([&h](details::intrusive_ready_node& node) noexcept {
-                    node.run();
+                m_queue.consume([&h, this](details::intrusive_ready_node& node, bool is_last) noexcept {
+                    std::optional<std::chrono::steady_clock::time_point> tp{};
+                    if (is_last)
+                        tp = m_timers.empty() ? std::chrono::steady_clock::time_point{} : m_timers.front().deadline;
+                    node.run(tp);
                     return !h.done();
                 });
             }
