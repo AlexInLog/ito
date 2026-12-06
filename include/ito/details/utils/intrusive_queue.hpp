@@ -170,7 +170,7 @@ namespace ito::details::utils
             for (;;)
             {
                 early_exit |= &front_impl() == &marker;
-                if (!fn(static_cast<T&>(*node, early_exit)) || early_exit)
+                if (!fn(static_cast<T&>(*node), early_exit) || early_exit)
                     return;
 
                 node = &pop_front_impl();
