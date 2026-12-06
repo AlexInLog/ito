@@ -83,6 +83,15 @@
         },
 
         {
+            "name": "tcp-benchmarks",
+            "displayName": "TCP benchmarks",
+            "inherits": ["release"],
+            "cacheVariables": {
+                "ITO_BUILD_BENCHMARKS": "OFF",
+                "ITO_BUILD_TCP_BENCHMARKS": "ON"
+            }
+        },
+        {
             "name": "coverage",
             "displayName": "Coverage",
             "inherits": ["debug", "build-tests"],
