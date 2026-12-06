@@ -55,7 +55,7 @@ namespace ito::async
             ~promise_base() noexcept
             {
                 const auto ptr = m_value.get();
-                if (!ptr) [[likely]]
+                if (!ptr || (ptr->value.is_settled() && !ptr->continuation)) [[likely]]
                     return;
 
                 notify_broken_future(ptr);
@@ -109,9 +109,7 @@ namespace ito::async
             }
 
         private:
-            // The broken-future notification is kept out of ~promise_base(): it only runs when the
-            // promise dies with a coroutine still waiting on it, and inlining it (building the exception
-            // plus the try/catch) is what stops the destructor itself from being inlined into its caller.
+            // Keep exception construction out of ~promise_base() so callers can inline the destructor.
             static void notify_broken_future(details::future_state<T>* ptr) noexcept
             {
                 if (!ptr->value.is_settled()) [[unlikely]]

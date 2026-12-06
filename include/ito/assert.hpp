@@ -13,6 +13,7 @@ namespace ito::details
 } // namespace ito::details
 
 #define ITO_ENSURE(condition)                                   \
+    /* NOLINTNEXTLINE(cppcoreguidelines-avoid-do-while) */      \
     do                                                          \
     {                                                           \
         if (!(condition))                                       \
