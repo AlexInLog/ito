@@ -159,22 +159,30 @@ namespace ito::details::utils
             if (empty())
                 return;
 
-            auto* node       = &pop_front_impl();
-            bool  early_exit = empty();
+            auto& first = static_cast<T&>(pop_front_impl());
+            if (empty())
+            {
+                fn(first, true);
+                return;
+            }
 
             // the marker isn't a T, so compare before casting; on early exit or a throw its destructor unlinks it
             intrusive_queue_node marker{};
-            if (!early_exit)
-                push_back_impl(marker);
+            push_back_impl(marker);
+            if (!fn(first, false))
+                return;
 
             for (;;)
             {
-                early_exit |= &front_impl() == &marker;
-                if (!fn(static_cast<T&>(*node), early_exit) || early_exit)
+                auto& node = pop_front_impl();
+                if (&node == &marker)
                     return;
 
-                node = &pop_front_impl();
-                if (node == &marker)
+                const bool end_of_tick = &front_impl() == &marker;
+                if (end_of_tick)
+                    pop_front_impl();
+
+                if (!fn(static_cast<T&>(node), end_of_tick && empty()) || end_of_tick)
                     return;
             }
         }
