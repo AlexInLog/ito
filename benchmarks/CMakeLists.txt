@@ -15,3 +15,7 @@ set_target_properties(ito_benchmarks PROPERTIES
     C_CLANG_TIDY ""
     CXX_CLANG_TIDY ""
 )
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(ito_benchmarks PRIVATE $<$<CONFIG:Release>:-g>)
+endif()
