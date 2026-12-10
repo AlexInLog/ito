@@ -184,7 +184,7 @@ TEST_CASE("consume on an empty intrusive queue doesn't call the callback")
 {
     ito::details::utils::intrusive_queue<node> queue{};
     size_t                                     calls = 0;
-    queue.consume([&](node&) {
+    queue.consume([&](node&, bool) {
         ++calls;
         return true;
     });
@@ -200,9 +200,10 @@ TEST_CASE("consume leaves work queued by the only node for the next tick")
     queue.push_back(first);
 
     size_t calls = 0;
-    queue.consume([&](node& current) {
+    queue.consume([&](node& current, bool queue_empty) {
         ++calls;
         REQUIRE(&current == &first);
+        REQUIRE(queue_empty);
         queue.push_back(first);
         queue.push_back(added);
         return true;
@@ -225,9 +226,10 @@ TEST_CASE("consume visits only the nodes queued when it started")
 
     SECTION("in order, emptying the queue")
     {
-        queue.consume([&](node& n) {
+        queue.consume([&](node& n, bool queue_empty) {
             visited.push_back(n.value);
             REQUIRE_FALSE(n.is_linked());
+            REQUIRE(queue_empty == (n.value == 3));
             return true;
         });
         REQUIRE(visited == std::vector<size_t>{1, 2, 3});
@@ -235,7 +237,8 @@ TEST_CASE("consume visits only the nodes queued when it started")
     }
     SECTION("nodes pushed while consuming stay queued, in order")
     {
-        queue.consume([&](node& n) {
+        queue.consume([&](node& n, bool queue_empty) {
+            REQUIRE_FALSE(queue_empty);
             visited.push_back(n.value);
             queue.push_back(added.at(n.value - 1));
             return true;
@@ -246,7 +249,7 @@ TEST_CASE("consume visits only the nodes queued when it started")
     }
     SECTION("a node pushed back while it's being consumed waits for the next consume")
     {
-        queue.consume([&](node& n) {
+        queue.consume([&](node& n, bool) {
             visited.push_back(n.value);
             if (n.value == 1)
                 queue.push_back(n);
@@ -258,7 +261,7 @@ TEST_CASE("consume visits only the nodes queued when it started")
     }
     SECTION("returning false stops after that node and leaves the rest ahead of new ones")
     {
-        queue.consume([&](node& n) {
+        queue.consume([&](node& n, bool) {
             visited.push_back(n.value);
             queue.push_back(added.at(n.value - 1));
             return n.value != 2;
@@ -273,7 +276,7 @@ TEST_CASE("consume visits only the nodes queued when it started")
     SECTION("a throwing callback leaves the rest queued without the marker")
     {
         REQUIRE_THROWS_AS(
-            queue.consume([&](node& n) -> bool {
+            queue.consume([&](node& n, bool) -> bool {
                 visited.push_back(n.value);
                 if (n.value == 2)
                     throw std::runtime_error{"boom"};
@@ -294,7 +297,7 @@ TEST_CASE("consume skips a node destroyed by the callback")
     for (size_t i = 0; i < vals.size(); ++i) queue.push_back(vals.at(i).emplace(i + 1));
 
     std::vector<size_t> visited{};
-    queue.consume([&](node& n) {
+    queue.consume([&](node& n, bool) {
         visited.push_back(n.value);
         if (n.value == 1)
             vals.at(1).reset();

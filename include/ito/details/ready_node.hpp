@@ -2,6 +2,8 @@
 
 #include <ito/details/utils/intrusive_queue.hpp>
 
+#include <chrono>
+
 namespace ito::details
 {
     // An entry in the loop's ready queue: a coroutine frame (its promise) or a scheduled callback. Whoever owns the
@@ -14,7 +16,10 @@ namespace ito::details
         intrusive_ready_node& operator=(const intrusive_ready_node&) = delete;
         intrusive_ready_node& operator=(intrusive_ready_node&&)      = delete;
 
-        virtual void run() noexcept = 0;
+        // pass time till which we could block call. if nullopt -> can't be blocked
+        // if zero -> could be blocked "forever"
+        // If timepoint -> till this timepoint only
+        virtual void run(std::optional<std::chrono::steady_clock::time_point> could_block_till) noexcept = 0;
 
     protected:
         intrusive_ready_node() noexcept                       = default;
