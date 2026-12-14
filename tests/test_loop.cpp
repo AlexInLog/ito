@@ -37,6 +37,8 @@ namespace
     private:
         static void invoke(intrusive_ready_node& self, blocking_hint hint) noexcept
         {
+            // Only blocking_hint_probe installs this operations table.
+            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-static-cast-downcast)
             static_cast<blocking_hint_probe&>(self).m_promise.set_result(hint);
         }
 
