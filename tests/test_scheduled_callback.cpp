@@ -29,11 +29,10 @@ TEMPLATE_TEST_CASE("scheduled_callback owns its callable across moves", "", smal
     ito::loop loop{};
     auto      token = std::make_shared<int>(0);
 
-    {
-        auto source = loop.schedule(TestType{.token = token});
+    auto verify_move = [&](auto source) {
         REQUIRE(token.use_count() == 2);
 
-        const ito::scheduled_callback target{std::move(source)};
+        const auto target = std::move(source);
         // the callable moved rather than being copied: exactly one owner besides `token`
         REQUIRE(token.use_count() == 2);
 
@@ -42,6 +41,15 @@ TEMPLATE_TEST_CASE("scheduled_callback owns its callable across moves", "", smal
         }());
         REQUIRE(*token == 1);
         REQUIRE(token.use_count() == 1);
+    };
+
+    SECTION("typed handle")
+    {
+        verify_move(loop.schedule(TestType{.token = token}));
+    }
+    SECTION("type-erased handle")
+    {
+        verify_move(loop.schedule(TestType{.token = token}, ito::type_erased));
     }
 
     // destroying both the moved-from source and the target destroys the callable exactly once

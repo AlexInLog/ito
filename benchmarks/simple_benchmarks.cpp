@@ -264,16 +264,21 @@ static void bm_cancel_tasks_before_start(benchmark::State& state)
 BENCHMARK(bm_cancel_tasks_before_start)->Arg(16)->Arg(1024);
 
 // Many callbacks queued in one tick, drained before the coroutine queued behind them.
-static void bm_call_soon_burst(benchmark::State& state)
+template<typename Schedule>
+static void benchmark_callback_burst(benchmark::State& state, Schedule schedule)
 {
-    ito::loop                            loop{};
-    const auto                           count   = state.range(0);
-    std::int64_t                         counter = 0;
-    std::vector<ito::scheduled_callback> callbacks{};
+    ito::loop    loop{};
+    const auto   count     = state.range(0);
+    std::int64_t counter   = 0;
+    const auto   increment = [&counter]() noexcept {
+        ++counter;
+    };
+
+    std::vector<decltype(schedule(loop, increment))> callbacks{};
     callbacks.reserve(static_cast<std::size_t>(count));
     for (auto _ : state)
     {
-        for (std::int64_t i = 0; i < count; ++i) callbacks.push_back(loop.schedule([&counter]() noexcept { ++counter; }));
+        for (std::int64_t i = 0; i < count; ++i) callbacks.push_back(schedule(loop, increment));
         loop.run_until_complete([]() -> ito::coro<> {
             co_return;
         }());
@@ -282,7 +287,18 @@ static void bm_call_soon_burst(benchmark::State& state)
     benchmark::DoNotOptimize(counter);
     state.SetItemsProcessed(state.iterations() * count);
 }
+
+static void bm_call_soon_burst(benchmark::State& state)
+{
+    benchmark_callback_burst(state, [](ito::loop& loop, const auto& callback) { return loop.schedule(callback, ito::type_erased); });
+}
 BENCHMARK(bm_call_soon_burst)->Arg(16)->Arg(1024);
+
+static void bm_call_soon_burst_typed(benchmark::State& state)
+{
+    benchmark_callback_burst(state, [](ito::loop& loop, const auto& callback) { return loop.schedule(callback); });
+}
+BENCHMARK(bm_call_soon_burst_typed)->Arg(16)->Arg(1024);
 
 // A chain of coroutines each awaiting the next: frame allocation and symmetric transfer, no queue involved.
 static void bm_nested_coro_chain(benchmark::State& state)

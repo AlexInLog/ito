@@ -14,10 +14,13 @@
 
 #include <array>
 #include <chrono>
+#include <concepts>
 #include <coroutine>
 #include <functional>
 #include <memory>
 #include <optional>
+#include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -100,13 +103,13 @@ TEST_CASE("schedule relatively to run_until_complete")
     {
         const auto first = loop.schedule([&]() noexcept { mock.call(1); });
         // queued by the coroutine but held out here, so it outlives the coroutine and runs during the next run
-        std::optional<ito::scheduled_callback> second{};
+        std::optional<ito::scheduled_callback<>> second{};
 
         {
             REQUIRE_CALL(mock, call(1)).IN_SEQUENCE(s);
 
             loop.run_until_complete([&]() -> ito::coro<> {
-                second.emplace(loop.schedule([&]() noexcept { mock.call(2); }));
+                second.emplace(loop.schedule([&]() noexcept { mock.call(2); }, ito::type_erased));
                 co_return;
             }());
         }
@@ -144,6 +147,34 @@ TEST_CASE("schedule relatively to run_until_complete")
 template<typename Fn>
 concept schedule_accepts = requires(ito::loop& loop, Fn fn) { loop.schedule(std::move(fn)); };
 
+TEST_CASE("schedule preserves the callable type unless erasure is requested")
+{
+    const auto callback = []() noexcept {
+    };
+    using callback_type = std::decay_t<decltype(callback)>;
+
+    STATIC_REQUIRE(std::same_as<decltype(std::declval<ito::loop&>().schedule(callback)), ito::scheduled_callback<callback_type>>);
+    STATIC_REQUIRE(std::same_as<decltype(std::declval<ito::loop&>().schedule(callback, ito::type_erased)), ito::scheduled_callback<>>);
+
+    struct throwing_move
+    {
+        throwing_move()                     = default;
+        throwing_move(const throwing_move&) = delete;
+        // NOLINTNEXTLINE(cppcoreguidelines-noexcept-move-operations,performance-noexcept-move-constructor)
+        throwing_move(throwing_move&&) { throw std::runtime_error{"callback move failed"}; }
+        throwing_move& operator=(const throwing_move&) = delete;
+        throwing_move& operator=(throwing_move&&)      = delete;
+        ~throwing_move()                               = default;
+
+        void operator()() noexcept { }
+    };
+
+    STATIC_REQUIRE_FALSE(schedule_accepts<throwing_move>);
+    STATIC_REQUIRE(requires(ito::loop& loop, throwing_move&& fn) { loop.schedule(std::move(fn), ito::type_erased); });
+    ito::loop loop{};
+    REQUIRE_THROWS_AS(loop.schedule(throwing_move{}, ito::type_erased), std::runtime_error);
+}
+
 TEST_CASE("schedule only accepts callbacks that can't throw")
 {
     // a callback has nobody awaiting it, so a throwing one is rejected at compile time rather than unwinding
@@ -158,6 +189,53 @@ TEST_CASE("schedule only accepts callbacks that can't throw")
     // a raw coroutine handle is rejected: resuming can throw, and a frame is only ever queued through its promise's
     // node, which unlinks itself if the frame is destroyed while queued
     STATIC_REQUIRE_FALSE(schedule_accepts<std::coroutine_handle<>>);
+}
+
+TEST_CASE("posted callbacks share the ready queue and defer work posted during a tick")
+{
+    ito::loop        loop{};
+    std::vector<int> order{};
+
+    loop.post([&, value = std::make_unique<int>(1)]() noexcept {
+        order.push_back(*value);
+        loop.post([&]() noexcept { order.push_back(3); });
+    });
+    const auto scheduled = loop.schedule([&]() noexcept { order.push_back(2); });
+    REQUIRE(order.empty());
+
+    loop.run_until_complete([]() -> ito::coro<> {
+        co_return;
+    }());
+    REQUIRE(order == std::vector{1, 2});
+
+    loop.run_until_complete([]() -> ito::coro<> {
+        co_return;
+    }());
+    REQUIRE(order == std::vector{1, 2, 3});
+}
+
+TEST_CASE("destroying the loop releases pending posted callbacks and leaves borrowed handles alive")
+{
+    auto token    = std::make_shared<int>(0);
+    auto callback = [token]() noexcept {
+        ++*token;
+    };
+    std::optional<ito::scheduled_callback<decltype(callback)>> scheduled{};
+    {
+        ito::loop loop{};
+        loop.run_until_complete([&]() -> ito::coro<> {
+            loop.post([token]() noexcept { ++*token; });
+            co_return;
+        }());
+        scheduled.emplace(loop.schedule(std::move(callback)));
+        REQUIRE(*token == 0);
+        REQUIRE(token.use_count() == 3);
+    }
+
+    REQUIRE(*token == 0);
+    REQUIRE(token.use_count() == 2);
+    scheduled.reset();
+    REQUIRE(token.use_count() == 1);
 }
 
 TEST_CASE("scheduled callbacks and what they capture")
@@ -196,7 +274,7 @@ TEST_CASE("scheduled callbacks and what they capture")
         SECTION("is destroyed right after it runs, while its scheduled_callback still lives")
         {
             ito::loop  loop{};
-            const auto callback = loop.schedule([token]() noexcept { ++*token; });
+            const auto callback = loop.schedule([token]() noexcept { ++*token; }, ito::type_erased);
             loop.run_until_complete([]() -> ito::coro<> {
                 co_return;
             }());
@@ -206,10 +284,10 @@ TEST_CASE("scheduled callbacks and what they capture")
         }
         SECTION("is destroyed with its scheduled_callback if it never runs, even one that outlives the loop")
         {
-            std::optional<ito::scheduled_callback> callback{};
+            std::optional<ito::scheduled_callback<>> callback{};
             {
                 ito::loop loop{};
-                callback.emplace(loop.schedule([token]() noexcept { ++*token; }));
+                callback.emplace(loop.schedule([token]() noexcept { ++*token; }, ito::type_erased));
             }
             REQUIRE(*token == 0);
             REQUIRE(token.use_count() == 2);
@@ -226,7 +304,7 @@ TEST_CASE("scheduled callbacks and what they capture")
         SECTION("is destroyed right after it runs, while its scheduled_callback still lives")
         {
             ito::loop  loop{};
-            const auto callback = loop.schedule([token, padding]() noexcept { *token += 1 + padding.front(); });
+            const auto callback = loop.schedule([token, padding]() noexcept { *token += 1 + padding.front(); }, ito::type_erased);
             loop.run_until_complete([]() -> ito::coro<> {
                 co_return;
             }());
@@ -236,10 +314,10 @@ TEST_CASE("scheduled callbacks and what they capture")
         }
         SECTION("is destroyed with its scheduled_callback if it never runs, even one that outlives the loop")
         {
-            std::optional<ito::scheduled_callback> callback{};
+            std::optional<ito::scheduled_callback<>> callback{};
             {
                 ito::loop loop{};
-                callback.emplace(loop.schedule([token, padding]() noexcept { *token += 1 + padding.front(); }));
+                callback.emplace(loop.schedule([token, padding]() noexcept { *token += 1 + padding.front(); }, ito::type_erased));
             }
             REQUIRE(*token == 0);
             REQUIRE(token.use_count() == 2);
@@ -259,9 +337,9 @@ TEST_CASE("scheduling order")
     SECTION("a finished task resumes its awaiter inline, ahead of work the task scheduled")
     {
         // held out here: the callback must outlive `child`, which finishes before it runs
-        std::optional<ito::scheduled_callback> from_child{};
-        auto                                   child = [&]() -> ito::coro<int> {
-            from_child.emplace(loop.schedule([&]() noexcept { mock.call(2); }));
+        std::optional<ito::scheduled_callback<>> from_child{};
+        auto                                     child = [&]() -> ito::coro<int> {
+            from_child.emplace(loop.schedule([&]() noexcept { mock.call(2); }, ito::type_erased));
             co_return 1;
         };
 
@@ -286,9 +364,9 @@ TEST_CASE("scheduling order")
 
         loop.run_until_complete([&]() -> ito::coro<> {
             auto [promise, f] = ito::async::promise<>::create();
-            std::optional<ito::scheduled_callback> nested{};
-            const auto                             outer = loop.schedule([&]() noexcept {
-                nested.emplace(loop.schedule([&]() noexcept { mock.call(2); }));
+            std::optional<ito::scheduled_callback<>> nested{};
+            const auto                               outer = loop.schedule([&]() noexcept {
+                nested.emplace(loop.schedule([&]() noexcept { mock.call(2); }, ito::type_erased));
                 promise.set_result();
                 mock.call(1);
             });
@@ -310,17 +388,17 @@ TEST_CASE("a timer that expires during a tick resumes on the next tick, after wo
     REQUIRE_CALL(mock, call(4)).IN_SEQUENCE(s);
 
     loop.run_until_complete([&]() -> ito::coro<> {
-        const auto                             deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(20);
-        std::optional<ito::scheduled_callback> nested{};
-        const auto                             busy         = loop.schedule([&]() noexcept {
+        const auto                               deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(20);
+        std::optional<ito::scheduled_callback<>> nested{};
+        const auto                               busy         = loop.schedule([&]() noexcept {
             while (std::chrono::steady_clock::now() < deadline)
             {
             }
             mock.call(1);
         });
-        const auto                             queue_nested = loop.schedule([&]() noexcept {
+        const auto                               queue_nested = loop.schedule([&]() noexcept {
             mock.call(2);
-            nested.emplace(loop.schedule([&]() noexcept { mock.call(3); }));
+            nested.emplace(loop.schedule([&]() noexcept { mock.call(3); }, ito::type_erased));
         });
         co_await ito::async::sleep_until(deadline);
         mock.call(4);
@@ -379,16 +457,19 @@ TEST_CASE("run_until_complete stops as soon as its coroutine is done, leaving th
     trompeloeil::sequence s{};
 
     // held out here, so they outlive the coroutine and `queued_behind` can still run in the next run
-    std::optional<ito::scheduled_callback> resolve{};
-    std::optional<ito::scheduled_callback> queued_behind{};
+    std::optional<ito::scheduled_callback<>> resolve{};
+    std::optional<ito::scheduled_callback<>> queued_behind{};
 
     loop.run_until_complete([&]() -> ito::coro<> {
         auto [promise, future] = ito::async::promise<>::create();
-        resolve.emplace(loop.schedule([&]() noexcept {
-            // queues this coroutine, then `queued_behind` after it, both for the next tick
-            promise.set_result();
-            queued_behind.emplace(loop.schedule([&]() noexcept { mock.call(1); }));
-        }));
+        resolve.emplace(loop.schedule(
+            [&]() noexcept {
+                // queues this coroutine, then `queued_behind` after it, both for the next tick
+                promise.set_result();
+                queued_behind.emplace(loop.schedule([&]() noexcept { mock.call(1); }, ito::type_erased));
+            },
+            ito::type_erased
+        ));
         co_await std::move(future);
     }());
 
@@ -408,24 +489,42 @@ TEST_CASE("a running callback may destroy scheduled callbacks")
 
     SECTION("its own: it keeps running, and its captures are released once it returns")
     {
-        std::optional<ito::scheduled_callback> self{};
-        self.emplace(loop.schedule([&self, token]() noexcept {
-            self.reset();
-            ++*token;
-        }));
-        loop.run_until_complete([]() -> ito::coro<> {
-            co_return;
-        }());
+        auto verify_self_destruction = [&](auto schedule) {
+            std::function<void()> reset;
+            auto                  callback = [&reset, token]() noexcept {
+                reset();
+                ++*token;
+            };
+            std::optional<decltype(schedule(std::move(callback)))> self{};
+            reset = [&self] {
+                self.reset();
+            };
+            self.emplace(schedule(std::move(callback)));
+            loop.run_until_complete([]() -> ito::coro<> {
+                co_return;
+            }());
 
-        REQUIRE_FALSE(self.has_value());
-        REQUIRE(*token == 1);
-        REQUIRE(token.use_count() == 1);
+            REQUIRE_FALSE(self.has_value());
+            REQUIRE(*token == 1);
+            REQUIRE(token.use_count() == 1);
+        };
+
+        SECTION("typed handle")
+        {
+            verify_self_destruction([&loop](auto&& callback) { return loop.schedule(std::forward<decltype(callback)>(callback)); });
+        }
+        SECTION("type-erased handle")
+        {
+            verify_self_destruction([&loop](auto&& callback) {
+                return loop.schedule(std::forward<decltype(callback)>(callback), ito::type_erased);
+            });
+        }
     }
     SECTION("one still queued behind it, which then never runs")
     {
-        std::optional<ito::scheduled_callback> second{};
-        const auto                             first = loop.schedule([&second]() noexcept { second.reset(); });
-        second.emplace(loop.schedule([token]() noexcept { ++*token; }));
+        std::optional<ito::scheduled_callback<>> second{};
+        const auto                               first = loop.schedule([&second]() noexcept { second.reset(); });
+        second.emplace(loop.schedule([token]() noexcept { ++*token; }, ito::type_erased));
         loop.run_until_complete([]() -> ito::coro<> {
             co_return;
         }());
@@ -440,16 +539,15 @@ TEST_CASE("moving a queued scheduled_callback keeps its place in the queue")
     ito::loop        loop{};
     std::vector<int> order{};
 
-    std::optional<ito::scheduled_callback> first{};
-    std::optional<ito::scheduled_callback> second{};
-    std::optional<ito::scheduled_callback> third{};
-    first.emplace(loop.schedule([&order]() noexcept { order.push_back(1); }));
-    second.emplace(loop.schedule([&order]() noexcept { order.push_back(2); }));
-    third.emplace(loop.schedule([&order]() noexcept { order.push_back(3); }));
+    const auto first           = loop.schedule([&order]() noexcept { order.push_back(1); });
+    const auto middle_callback = [&order]() noexcept {
+        order.push_back(2);
+    };
+    std::optional<decltype(loop.schedule(middle_callback))> second{loop.schedule(middle_callback)};
+    const auto                                              third = loop.schedule([&order]() noexcept { order.push_back(3); });
 
     // moved after `third` was queued: it must still run between `first` and `third`
-    std::optional<ito::scheduled_callback> moved{};
-    moved.emplace(std::move(*second));
+    const auto moved = std::move(*second);
     second.reset();
 
     loop.run_until_complete([]() -> ito::coro<> {

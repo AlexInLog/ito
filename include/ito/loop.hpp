@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <memory>
 #include <new>
+#include <optional>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -25,6 +26,38 @@ namespace ito::details
     // Nobody awaits a callback, so an exception would unwind an unrelated run_until_complete().
     template<typename Fn>
     concept loop_callback = std::is_nothrow_invocable_v<std::decay_t<Fn>&> && std::constructible_from<std::decay_t<Fn>, Fn&&>;
+
+    template<typename Fn>
+    class posted_callback final : public intrusive_ready_node
+    {
+    public:
+        template<typename F>
+            requires (!std::same_as<std::remove_cvref_t<F>, posted_callback>)
+        explicit posted_callback(F&& callback)
+            : intrusive_ready_node{g_S_OPS}
+            , m_callback(std::forward<F>(callback))
+        {
+        }
+
+    private:
+        static auto take_ownership(intrusive_ready_node& node) noexcept
+        {
+            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-static-cast-downcast)
+            return std::unique_ptr<posted_callback>{&static_cast<posted_callback&>(node)};
+        }
+
+        static void invoke(intrusive_ready_node& node, std::optional<std::chrono::steady_clock::time_point>) noexcept
+        {
+            const auto owner = take_ownership(node);
+            owner->m_callback();
+        }
+
+        static void discard(intrusive_ready_node& node) noexcept { static_cast<void>(take_ownership(node)); }
+
+        static constexpr ops g_S_OPS{.invoke = &invoke, .discard = &discard};
+
+        Fn m_callback;
+    };
 
     // One pending sleep. It lives in the sleep's awaitable, in the sleeping frame, and points at that frame's promise:
     // a frame destroys the awaitable, unlinking the timer, before its promise, so the pointer never dangles. Cancelling
@@ -48,11 +81,60 @@ namespace ito::details
 
 namespace ito
 {
+    struct type_erased_t
+    {
+    };
 
-    // A callback queued with loop::schedule(). Small nothrow-movable callables are stored inline, others on the heap.
+    inline constexpr type_erased_t type_erased{}; // NOLINT(readability-identifier-naming)
+
+    // The callback's concrete type is stored inline. Resetting the payload before invoking it allows
+    // the callback to destroy its own handle. Destroying a pending handle cancels the callback.
+    template<typename Fn = void>
+    class [[nodiscard("destroying a scheduled_callback cancels it")]] scheduled_callback final : private details::intrusive_ready_node
+    {
+        friend class loop;
+
+        template<typename F>
+        scheduled_callback(details::utils::intrusive_queue<details::intrusive_ready_node>& queue, F&& callback)
+            : details::intrusive_ready_node{g_S_OPS}
+            , m_callback(std::in_place, std::forward<F>(callback))
+        {
+            queue.push_back(*this);
+        }
+
+    public:
+        scheduled_callback(scheduled_callback&& other) noexcept
+            : details::intrusive_ready_node{std::move(static_cast<details::intrusive_ready_node&>(other))}
+            , m_callback{std::move(other.m_callback)}
+        {
+            other.m_callback.reset();
+        }
+
+        scheduled_callback(const scheduled_callback&)            = delete;
+        scheduled_callback& operator=(const scheduled_callback&) = delete;
+        scheduled_callback& operator=(scheduled_callback&&)      = delete;
+        ~scheduled_callback() noexcept                           = default;
+
+    private:
+        static void invoke(details::intrusive_ready_node& node, std::optional<std::chrono::steady_clock::time_point>) noexcept
+        {
+            auto& self = static_cast<scheduled_callback&>(node); // NOLINT(cppcoreguidelines-pro-type-static-cast-downcast)
+            // Only a queued handle reaches invoke(), and its payload is still engaged.
+            Fn callback(std::move(*self.m_callback)); // NOLINT(bugprone-unchecked-optional-access)
+            self.m_callback.reset();
+            callback();
+        }
+
+        static constexpr ops g_S_OPS{.invoke = &invoke};
+
+        mutable std::optional<Fn> m_callback;
+    };
+
+    // A type-erased callback. Small nothrow-movable callables are stored inline, others on the heap.
     // Destroying the handle cancels the callback if it hasn't run yet; moving it keeps its place in the queue.
     // The handle may outlive the loop, which unlinks it on destruction.
-    class [[nodiscard("destroying a scheduled_callback cancels it")]] scheduled_callback final : private details::intrusive_ready_node
+    template<>
+    class [[nodiscard("destroying a scheduled_callback cancels it")]] scheduled_callback<void> final : private details::intrusive_ready_node
     {
         struct alignas(void*) storage
         {
@@ -231,6 +313,16 @@ namespace ito
     public:
         loop() = default;
 
+        loop(loop&&) noexcept        = default;
+        loop(const loop&)            = delete;
+        loop& operator=(loop&&)      = delete;
+        loop& operator=(const loop&) = delete;
+
+        ~loop() noexcept
+        {
+            while (!m_queue.empty()) m_queue.pop_front().discard();
+        }
+
         template<typename T>
         T run_until_complete(ito::coro<T>&& coro)
         {
@@ -249,14 +341,34 @@ namespace ito
             return ito::task<T>{static_cast<details::utils::raii_coroutine_handle<>>(std::move(h))};
         }
 
-        // Runs `callback` on a later tick, unless the returned scheduled_callback is destroyed first. The callback is
-        // cancelled together with whatever owns its scheduled_callback, so it may reference that owner's state, e.g.
-        // a coroutine's locals when the scheduled_callback is one of them.
+        // Queues a callback for a later tick, storing its concrete type inline in the returned handle. The
+        // callable must be nothrow-movable. Destroying the handle before invocation cancels the callback.
+        // Captured references must remain valid while the callback is pending and during invocation.
+        template<typename Fn>
+            requires details::loop_callback<Fn> && std::is_nothrow_move_constructible_v<std::decay_t<Fn>>
+        scheduled_callback<std::decay_t<Fn>> schedule(Fn&& callback)
+        {
+            return scheduled_callback<std::decay_t<Fn>>{m_queue, std::forward<Fn>(callback)};
+        }
+
+        // Explicit type erasure for handles that need a common type. A callable may require heap storage.
         template<typename Fn>
             requires details::loop_callback<Fn>
-        scheduled_callback schedule(Fn&& callback)
+        scheduled_callback<> schedule(Fn&& callback, type_erased_t)
         {
-            return scheduled_callback{m_queue, std::forward<Fn>(callback)};
+            return scheduled_callback<>{m_queue, std::forward<Fn>(callback)};
+        }
+
+        // Allocates a loop-owned callback for a later tick. Prefer schedule() when a caller can keep the
+        // cancellation handle. The loop releases a posted callback after invocation or during teardown.
+        // Captured references must remain valid for the callback's lifetime.
+        template<typename Fn>
+            requires details::loop_callback<Fn>
+        void post(Fn&& callback)
+        {
+            auto node = std::make_unique<details::posted_callback<std::decay_t<Fn>>>(std::forward<Fn>(callback));
+            m_queue.push_back(*node);
+            static_cast<void>(node.release());
         }
 
         [[nodiscard]] static auto sleep_until(std::chrono::steady_clock::time_point deadline) { return sleep_awaitable{deadline}; }
