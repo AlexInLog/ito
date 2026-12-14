@@ -9,7 +9,6 @@ namespace ito::exceptions
         using std::runtime_error::runtime_error;
     };
 
-// NOLINTNEXTLINE(cppcoreguidelines-macro-usage)
 #define ITO_EXCEPTION(name)                  \
     struct name final : public ito_exception \
     {                                        \
