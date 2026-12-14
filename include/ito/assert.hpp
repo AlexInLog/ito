@@ -13,12 +13,10 @@ namespace ito::details
 } // namespace ito::details
 
 #define ITO_ENSURE(condition)                                   \
-    /* NOLINTNEXTLINE(cppcoreguidelines-avoid-do-while) */      \
     do                                                          \
     {                                                           \
         if (!(condition))                                       \
             ::ito::details::throw_ensure(#condition " failed"); \
     } while (false)
 
-// NOLINTNEXTLINE(cppcoreguidelines-macro-usage)
 #define ITO_ASSERT(condition) assert(condition)
