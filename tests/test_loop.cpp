@@ -5,6 +5,7 @@
 #include <ito/async/future.hpp>
 #include <ito/async/sleep.hpp>
 #include <ito/coro.hpp>
+#include <ito/details/ready_node.hpp>
 #include <ito/exceptions.hpp>
 #include <ito/loop.hpp>
 #include <ito/task.hpp>
@@ -19,6 +20,25 @@
 #include <optional>
 #include <utility>
 #include <vector>
+
+namespace
+{
+    using blocking_hint = std::optional<std::chrono::steady_clock::time_point>;
+
+    class blocking_hint_probe final : public ito::details::intrusive_ready_node
+    {
+    public:
+        explicit blocking_hint_probe(ito::async::promise<blocking_hint> promise) noexcept
+            : m_promise{std::move(promise)}
+        {
+        }
+
+    private:
+        void run(blocking_hint hint) noexcept override { m_promise.set_result(hint); }
+
+        ito::async::promise<blocking_hint> m_promise;
+    };
+} // namespace
 
 
 TEST_CASE("loop bounds self to current")
@@ -296,6 +316,51 @@ TEST_CASE("a timer that expires during a tick resumes on the next tick, after wo
         });
         co_await ito::async::sleep_until(deadline);
         mock.call(4);
+    }());
+}
+
+TEST_CASE("the loop disallows blocking while work is queued for the next tick")
+{
+    ito::loop loop{};
+
+    loop.run_until_complete([&]() -> ito::coro<> {
+        auto [current_promise, current_hint] = ito::async::promise<blocking_hint>::create();
+        auto [next_promise, next_hint]       = ito::async::promise<blocking_hint>::create();
+        blocking_hint_probe current{std::move(current_promise)};
+        blocking_hint_probe next{std::move(next_promise)};
+
+        const auto enqueue_next = loop.schedule([&]() noexcept { ito::details::loop_internals::schedule(loop, next); });
+        ito::details::loop_internals::schedule(loop, current);
+
+        // Wait for the next-tick probe first so the current probe doesn't queue this coroutine behind it.
+        const auto idle_hint = co_await std::move(next_hint);
+        const auto busy_hint = co_await std::move(current_hint);
+        REQUIRE_FALSE(busy_hint.has_value());
+        REQUIRE(idle_hint == std::chrono::steady_clock::time_point{});
+    }());
+}
+
+TEST_CASE("the loop limits blocking to the earliest pending timer when no ready work remains")
+{
+    using clock = std::chrono::steady_clock;
+    ito::loop loop{};
+
+    loop.run_until_complete([&]() -> ito::coro<> {
+        const auto earliest    = clock::now() + std::chrono::hours{1};
+        const auto latest      = earliest + std::chrono::hours{1};
+        auto       sleep_until = [](clock::time_point deadline) -> ito::coro<> {
+            co_await ito::async::sleep_until(deadline);
+        };
+        // Both tasks register their timers before the probe runs. Completing the test cancels both sleeps.
+        const auto later   = loop.create_task(sleep_until(latest));
+        const auto earlier = loop.create_task(sleep_until(earliest));
+
+        auto [promise, future] = ito::async::promise<blocking_hint>::create();
+        blocking_hint_probe probe{std::move(promise)};
+        ito::details::loop_internals::schedule(loop, probe);
+
+        const auto hint = co_await std::move(future);
+        REQUIRE(hint == earliest);
     }());
 }
 
