@@ -132,7 +132,7 @@ namespace ito
         friend class loop;
 
         scheduled_callback(scheduled_callback&& other) noexcept
-            : details::intrusive_ready_node{std::move(other)}
+            : details::intrusive_ready_node{std::move(static_cast<details::intrusive_ready_node&>(other))}
         {
             // NOLINTNEXTLINE(cppcoreguidelines-pro-type-static-cast-downcast)
             if (const auto* table = static_cast<const callback_ops*>(std::exchange(other.m_ops, nullptr)))
