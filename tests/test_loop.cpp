@@ -29,12 +29,18 @@ namespace
     {
     public:
         explicit blocking_hint_probe(ito::async::promise<blocking_hint> promise) noexcept
-            : m_promise{std::move(promise)}
+            : intrusive_ready_node{g_S_OPS}
+            , m_promise{std::move(promise)}
         {
         }
 
     private:
-        void run(blocking_hint hint) noexcept override { m_promise.set_result(hint); }
+        static void invoke(intrusive_ready_node& self, blocking_hint hint) noexcept
+        {
+            static_cast<blocking_hint_probe&>(self).m_promise.set_result(hint);
+        }
+
+        constexpr static ops g_S_OPS{.invoke = &invoke};
 
         ito::async::promise<blocking_hint> m_promise;
     };

@@ -21,7 +21,6 @@ namespace ito
 
         struct base_promise_type : public intrusive_ready_node
         {
-            base_promise_type() noexcept                           = default;
             base_promise_type(const base_promise_type&)            = delete;
             base_promise_type(base_promise_type&&)                 = delete;
             base_promise_type& operator=(const base_promise_type&) = delete;
@@ -45,8 +44,9 @@ namespace ito
             }
 
         protected:
-            // Polymorphic (run() is virtual) but only ever destroyed as the final coro<T>::promise_type, by the frame,
-            // so this and the promise bases below have protected non-virtual destructors.
+            using intrusive_ready_node::intrusive_ready_node;
+
+            // The coroutine frame destroys the concrete promise.
             ~base_promise_type() noexcept = default;
         };
 
@@ -61,7 +61,8 @@ namespace ito
             using ito::details::utils::outcome<T>::is_ready;
 
         protected:
-            typed_promise_type() noexcept  = default;
+            using base_promise_type::base_promise_type;
+
             ~typed_promise_type() noexcept = default;
 
         public:
@@ -78,7 +79,8 @@ namespace ito
             void return_value(const T& v) { this->set_result(v); }
 
         protected:
-            promise_type() noexcept  = default;
+            using typed_promise_type<T>::typed_promise_type;
+
             ~promise_type() noexcept = default;
 
         public:
@@ -94,7 +96,8 @@ namespace ito
             void return_void() { this->set_result(); }
 
         protected:
-            promise_type() noexcept  = default;
+            using typed_promise_type<void>::typed_promise_type;
+
             ~promise_type() noexcept = default;
 
         public:
@@ -113,14 +116,20 @@ namespace ito
 
         struct promise_type final : public details::promise_type<T>
         {
+            promise_type() noexcept
+                : details::promise_type<T>{g_S_OPS}
+            {
+            }
             coro get_return_object() { return coro{std::coroutine_handle<promise_type>::from_promise(*this)}; }
 
-            // Overridden here, in the concrete promise type, because from_promise() needs the coroutine's actual
-            // promise object: calling it on a base subobject would be UB.
-            void run(std::optional<std::chrono::steady_clock::time_point>) noexcept override
+        private:
+            // from_promise() needs the concrete promise object.
+            static void invoke(details::intrusive_ready_node& self, std::optional<std::chrono::steady_clock::time_point>) noexcept
             {
-                std::coroutine_handle<promise_type>::from_promise(*this).resume();
+                std::coroutine_handle<promise_type>::from_promise(static_cast<promise_type&>(self)).resume();
             }
+
+            constexpr static details::intrusive_ready_node::ops g_S_OPS{.invoke = &invoke};
         };
 
         auto operator co_await() &&
