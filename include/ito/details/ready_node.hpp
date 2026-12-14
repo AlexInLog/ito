@@ -13,6 +13,8 @@ namespace ito::details
     class intrusive_ready_node : public utils::intrusive_queue_node
     {
     public:
+        ~intrusive_ready_node() noexcept = default;
+
         intrusive_ready_node(const intrusive_ready_node&)            = delete;
         intrusive_ready_node& operator=(const intrusive_ready_node&) = delete;
         intrusive_ready_node& operator=(intrusive_ready_node&&)      = delete;
@@ -21,13 +23,24 @@ namespace ito::details
         // nullopt -> not allowed to block
         // zero - unfinite wait allowed (no any other work to do)
         // timepoint -> till this timepoint (some other timers scheduled till this time)
-        virtual void run(std::optional<std::chrono::steady_clock::time_point> could_block_till) noexcept = 0;
+        void run(std::optional<std::chrono::steady_clock::time_point> could_block_till) noexcept { m_ops->invoke(*this, could_block_till); }
 
     protected:
-        intrusive_ready_node() noexcept                       = default;
+        struct ops
+        {
+            using invoke_fn =
+                void (*)(intrusive_ready_node& self, std::optional<std::chrono::steady_clock::time_point> could_block_till) noexcept;
+            invoke_fn invoke{};
+        };
+
+        explicit intrusive_ready_node(const ops& ops) noexcept
+            : m_ops(&ops)
+        {
+        }
+
         intrusive_ready_node(intrusive_ready_node&&) noexcept = default;
 
-        // never destroyed through this base, so the destructor needn't be virtual
-        ~intrusive_ready_node() noexcept = default;
+        // A scheduled callback clears this pointer when it consumes its payload, even through a const handle.
+        mutable const ops* m_ops{}; // NOLINT(cppcoreguidelines-non-private-member-variables-in-classes)
     };
 } // namespace ito::details

@@ -10,15 +10,10 @@ is the short public checklist; this file keeps the reasoning behind it.
   mixed deadlines pay a scan each. If that shows up, the candidates are a pairing heap behind the same `timer_node`,
   or bucketing deadlines into a timer wheel. A wheel trades exact deadlines for a fixed resolution, so it belongs with
   the reactor, where thousands of socket timeouts make that trade worth it.
-- **Scheduled callbacks carry two layers of type erasure:** `scheduled_callback` is an `intrusive_ready_node`, with a
-  vtable for `run()`, and its `move_only_callback` adds two function pointers (`m_invoke`, `m_manage`). A handle is
-  56 bytes, and moving or destroying even a small capture-by-reference lambda is an indirect call. A burst of trivial
-  callbacks is about 2x slower than with the old deque. Some of that is the handle's own cost, but most is the list
-  itself: every push and pop goes through the sentinel, while a deque bumps a pointer. The plan is to fold
-  `move_only_callback` into `scheduled_callback` and let the node's vtable do run, move and destroy (8 + 16 + 16 =
-  40 bytes), plus a fast path for trivially copyable callables that copies their bytes on move and skips the
-  destructor. A prototype of the fast path alone cut 15-19% of the instructions on a burst of 1024 callbacks, with no
-  change in wall time, so this is about size and CodSpeed's instruction counts rather than speed.
+- **Scheduled callback move and destruction still dispatch indirectly:** the ready node's operations table now
+  handles invocation and payload management, giving a 40-byte handle on typical 64-bit targets. A possible next
+  step is to copy the bytes of trivially copyable callables on move and skip their destructor. A prototype on the
+  previous layout cut 15–19% of the instructions in a burst of 1024 callbacks with no change in wall time.
 - **No benchmark with active timers:** the loop calls `steady_clock::now()` once per tick only when timers exist,
   and none of the current benchmarks create one, so that path is unmeasured.
 - **`linked` (behind `trackable`) and the intrusive queues are single-threaded by design:** non-atomic

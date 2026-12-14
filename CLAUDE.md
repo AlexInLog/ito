@@ -74,11 +74,12 @@ Repo: https://github.com/AlexInLog/ito
   destructor, so whatever the loop reaches through a queue is alive. `consume()` runs only the nodes queued when it
   started, using a marker node on the stack; that's the loop's tick. `push_back_sorted()` keeps a sorted queue
   sorted by scanning from the back (O(1) for nodes arriving in order).
-- `details::intrusive_ready_node` — an entry in the loop's ready queue, with `virtual void run() noexcept`. Every
-  `coro<T>` promise is one (its `run()` resumes the frame), and so is `scheduled_callback`. A frame is only ever
+- `details::intrusive_ready_node` — an entry in the loop's ready queue. Its static operations table dispatches
+  `run()` to the concrete coroutine promise or scheduled callback. A frame is only ever
   queued through its own promise's node, at most once at a time.
-- `scheduled_callback` — returned by `loop::schedule(callback)`. It owns the callback and its queue node inline;
-  destroying it before the callback runs cancels the callback. Before running, it moves the callback out, so the
+- `scheduled_callback` — returned by `loop::schedule(callback)`. The node's operations table also manages the
+  callable, with inline storage for small nothrow-movable callables and a heap fallback. Destroying the handle
+  before the callback runs cancels it. Before running, it moves the callback out, so the
   captures are released right after the run and a callback may destroy its own `scheduled_callback`.
 - `details::timer_node` — one pending sleep, living in the sleep's awaitable. It holds the deadline and a pointer to
   the sleeping frame's promise; the loop keeps timers in an `intrusive_queue<timer_node>` sorted by deadline, and
@@ -121,8 +122,7 @@ Repo: https://github.com/AlexInLog/ito
   templates.
 - Exception policy: `loop::schedule` only accepts nothrow-invocable callbacks (`details::loop_callback`). Errors
   travel through coroutines and promises, never out of a callback: nobody awaits a callback, so a throw would unwind
-  an unrelated `run_until_complete()`. The check is compile-time only. Callbacks are stored as
-  `details::utils::move_only_callback`, not `std::function`, so they can own move-only state. A callback is
+  an unrelated `run_until_complete()`. The check is compile-time only. Callbacks can own move-only state. A callback is
   cancelled together with whatever owns its `scheduled_callback`, so it may reference that owner's state; the
   contract to keep is that everything it touches outlives its `scheduled_callback`.
 - The loop's tick (`consume()` in `run_until_complete_impl`) stops as soon as the coroutine passed to

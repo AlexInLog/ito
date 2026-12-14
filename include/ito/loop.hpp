@@ -4,25 +4,27 @@
 #include <ito/details/ready_node.hpp>
 #include <ito/details/utils/finally.hpp>
 #include <ito/details/utils/intrusive_queue.hpp>
-#include <ito/details/utils/move_only_callback.hpp>
 #include <ito/details/utils/raii_coroutine_handle.hpp>
 #include <ito/exceptions.hpp>
 #include <ito/fwd.hpp>
 #include <ito/task.hpp>
 
+#include <array>
 #include <chrono>
 #include <concepts>
 #include <coroutine>
+#include <cstddef>
+#include <memory>
+#include <new>
 #include <thread>
+#include <type_traits>
 #include <utility>
 
 namespace ito::details
 {
-    // Callbacks must not throw (move_only_callback only accepts nothrow-invocable callables): nobody awaits a
-    // callback, so its exception would otherwise unwind whichever run_until_complete() happens to be running,
-    // destroying an unrelated coroutine.
+    // Nobody awaits a callback, so an exception would unwind an unrelated run_until_complete().
     template<typename Fn>
-    concept loop_callback = std::constructible_from<utils::move_only_callback, Fn&&>;
+    concept loop_callback = std::is_nothrow_invocable_v<std::decay_t<Fn>&> && std::constructible_from<std::decay_t<Fn>, Fn&&>;
 
     // One pending sleep. It lives in the sleep's awaitable, in the sleeping frame, and points at that frame's promise:
     // a frame destroys the awaitable, unlinking the timer, before its promise, so the pointer never dangles. Cancelling
@@ -47,40 +49,110 @@ namespace ito::details
 namespace ito
 {
 
-    // A callback queued with loop::schedule(). It owns the callback and its queue node inline, so queuing allocates
-    // nothing beyond what move_only_callback needs. Destroying it cancels the callback if it hasn't run yet, so keep it
-    // alive until then; moving it keeps its place in the queue. It may outlive the loop: the loop unlinks it on
-    // destruction, and the callback then never runs.
+    // A callback queued with loop::schedule(). Small nothrow-movable callables are stored inline, others on the heap.
+    // Destroying the handle cancels the callback if it hasn't run yet; moving it keeps its place in the queue.
+    // The handle may outlive the loop, which unlinks it on destruction.
     class [[nodiscard("destroying a scheduled_callback cancels it")]] scheduled_callback final : private details::intrusive_ready_node
     {
-        template<typename Fn>
-        scheduled_callback(details::utils::intrusive_queue<details::intrusive_ready_node>& queue, Fn&& callback)
-            : m_callback{std::forward<Fn>(callback)}
+        struct alignas(void*) storage
         {
-            queue.push_back(*this);
+            std::array<std::byte, 2 * sizeof(void*)> bytes{};
+        };
+
+        struct callback_ops : ops
+        {
+            // Transfers the payload to dst when present and always destroys the source payload.
+            void (*manage)(storage& src, storage* dst) noexcept {};
+        };
+
+        template<typename F>
+        static constexpr bool g_FITS_INLINE =
+            sizeof(F) <= sizeof(storage) && alignof(F) <= alignof(storage) && std::is_nothrow_move_constructible_v<F>;
+
+        template<typename F>
+        struct heap_stored
+        {
+            template<typename U>
+                requires (!std::same_as<std::remove_cvref_t<U>, heap_stored>)
+            explicit heap_stored(U&& f)
+                : ptr{std::make_unique<F>(std::forward<U>(f))}
+            {
+            }
+
+            void operator()() noexcept { (*ptr)(); }
+
+            std::unique_ptr<F> ptr;
+        };
+
+        template<typename F>
+        using stored_t = std::conditional_t<g_FITS_INLINE<F>, F, heap_stored<F>>;
+
+        template<typename Stored>
+        static Stored* payload_address(storage& s) noexcept
+        {
+            return reinterpret_cast<Stored*>(s.bytes.data()); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
         }
 
-        // Runs a moved-out copy, so the captures are released as soon as the callback returns rather than when the
-        // scheduled_callback dies, and the callback may destroy its own scheduled_callback while it runs.
-        void run(std::optional<std::chrono::steady_clock::time_point>) noexcept override
+        template<typename Stored>
+        static void invoke(details::intrusive_ready_node& node, std::optional<std::chrono::steady_clock::time_point>) noexcept
         {
-            auto callback = std::move(m_callback);
+            auto& self   = static_cast<scheduled_callback&>(node); // NOLINT(cppcoreguidelines-pro-type-static-cast-downcast)
+            auto* stored = std::launder(payload_address<Stored>(self.m_storage));
+            self.m_ops   = nullptr;
+
+            // The callable may destroy its own handle. Its captures belong to this local during invocation.
+            Stored callback(std::move(*stored));
+            std::destroy_at(stored);
             callback();
+        }
+
+        template<typename Stored>
+        static void manage(storage& src, storage* dst) noexcept
+        {
+            auto* stored = std::launder(payload_address<Stored>(src));
+            if (dst)
+                std::construct_at(payload_address<Stored>(*dst), std::move(*stored));
+            std::destroy_at(stored);
+        }
+
+        template<typename Stored>
+        static constexpr callback_ops g_S_OPS{ops{.invoke = &invoke<Stored>}, &manage<Stored>};
+
+        template<typename Fn>
+        scheduled_callback(details::utils::intrusive_queue<details::intrusive_ready_node>& queue, Fn&& callback)
+            : details::intrusive_ready_node{g_S_OPS<stored_t<std::decay_t<Fn>>>}
+        {
+            using stored_type = stored_t<std::decay_t<Fn>>;
+            static_assert(g_FITS_INLINE<stored_type>, "the heap fallback must itself fit inline");
+            std::construct_at(payload_address<stored_type>(m_storage), std::forward<Fn>(callback));
+            queue.push_back(*this);
         }
 
     public:
         friend class loop;
 
-        scheduled_callback(scheduled_callback&&) noexcept = default;
-        ~scheduled_callback() noexcept                    = default;
+        scheduled_callback(scheduled_callback&& other) noexcept
+            : details::intrusive_ready_node{std::move(static_cast<details::intrusive_ready_node&>(other))}
+        {
+            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-static-cast-downcast)
+            if (const auto* table = static_cast<const callback_ops*>(std::exchange(other.m_ops, nullptr)))
+                table->manage(other.m_storage, &m_storage);
+        }
+
+        ~scheduled_callback() noexcept
+        {
+            // NOLINTNEXTLINE(cppcoreguidelines-pro-type-static-cast-downcast)
+            if (const auto* table = static_cast<const callback_ops*>(m_ops))
+                table->manage(m_storage, nullptr);
+        }
 
         scheduled_callback(const scheduled_callback&)            = delete;
         scheduled_callback& operator=(const scheduled_callback&) = delete;
         scheduled_callback& operator=(scheduled_callback&&)      = delete;
 
     private:
-        // mutable for the same reason as the node's links: run() moves it out even from a `const auto` handle
-        mutable details::utils::move_only_callback m_callback;
+        // run() moves the payload out even from a const handle.
+        mutable storage m_storage{};
     };
 
     class loop

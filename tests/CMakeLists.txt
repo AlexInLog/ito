@@ -6,7 +6,7 @@ add_executable(ito_tests
     test_future.cpp
     test_task.cpp
     test_sleep.cpp
-    test_move_only_callback.cpp
+    test_scheduled_callback.cpp
     test_outcome.cpp
     test_intrusive_queue.cpp
 

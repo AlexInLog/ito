@@ -1,6 +1,6 @@
 #include <catch2/catch_template_test_macros.hpp>
 #include <catch2/catch_test_macros.hpp>
-#include <ito/details/utils/move_only_callback.hpp>
+#include <ito/loop.hpp>
 
 #include <array>
 #include <memory>
@@ -24,20 +24,24 @@ namespace
     };
 } // namespace
 
-TEMPLATE_TEST_CASE("move_only_callback owns its callable across moves", "", small_callback, big_callback)
+TEMPLATE_TEST_CASE("scheduled_callback owns its callable across moves", "", small_callback, big_callback)
 {
-    auto token = std::make_shared<int>(0);
+    ito::loop loop{};
+    auto      token = std::make_shared<int>(0);
 
     {
-        ito::details::utils::move_only_callback source{TestType{.token = token}};
+        auto source = loop.schedule(TestType{.token = token});
         REQUIRE(token.use_count() == 2);
 
-        ito::details::utils::move_only_callback target{std::move(source)};
+        const ito::scheduled_callback target{std::move(source)};
         // the callable moved rather than being copied: exactly one owner besides `token`
         REQUIRE(token.use_count() == 2);
 
-        target();
+        loop.run_until_complete([]() -> ito::coro<> {
+            co_return;
+        }());
         REQUIRE(*token == 1);
+        REQUIRE(token.use_count() == 1);
     }
 
     // destroying both the moved-from source and the target destroys the callable exactly once
