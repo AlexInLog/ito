@@ -134,26 +134,6 @@
             "cacheVariables": {
                 "ITO_ENABLE_UBSAN": "ON"
             }
-        },
-        {
-            "name": "codspeed-simulation",
-            "displayName": "CodSpeed benchmarks",
-            "inherits": "base",
-            "cacheVariables": {
-                "CMAKE_BUILD_TYPE": "RelWithDebInfo",
-                "CODSPEED_MODE": "simulation",
-                "ITO_BUILD_BENCHMARKS": "ON"
-            }
-        },
-        {
-            "name": "codspeed-walltime",
-            "displayName": "CodSpeed benchmarks",
-            "inherits": "base",
-            "cacheVariables": {
-                "CMAKE_BUILD_TYPE": "Release",
-                "CODSPEED_MODE": "walltime",
-                "ITO_BUILD_BENCHMARKS": "ON"
-            }
         }
     ],
     "buildPresets": [

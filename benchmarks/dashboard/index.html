@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Performance history · ito</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="dashboard.js" defer></script>
+</head>
+<body>
+  <main>
+    <header class="masthead">
+      <div>
+        <p class="project">ito <span>/</span> main</p>
+        <h1>Performance history</h1>
+        <p class="intro">Explore benchmark timings and same-runner changes across main.</p>
+      </div>
+      <nav aria-label="Project links">
+        <a id="repository" hidden>Repository ↗</a>
+        <a href="dev/bench/">Legacy results ↗</a>
+      </nav>
+    </header>
+
+    <p id="status" role="status">Loading benchmark history…</p>
+    <div id="explorer" class="explorer" hidden>
+      <aside class="panel sidebar" aria-label="Benchmarks">
+        <h2>Benchmarks</h2>
+        <label for="search">Search</label>
+        <input id="search" type="search" placeholder="Filter by name">
+        <label for="group">Group</label>
+        <select id="group"><option value="">All groups</option></select>
+        <p id="match-count" class="muted" aria-live="polite"></p>
+        <div id="benchmarks" class="benchmark-list"></div>
+      </aside>
+
+      <section class="panel graph" aria-labelledby="selected-name">
+        <div class="graph-header">
+          <div>
+            <p id="selected-group" class="project"></p>
+            <h2 id="selected-name"></h2>
+          </div>
+          <a id="benchmark-link" href="#" hidden>Link to benchmark ↗</a>
+        </div>
+
+        <div class="controls">
+          <label>Time <select id="metric"><option value="cpu">CPU time</option><option value="wall">Wall time</option></select></label>
+          <label>View <select id="view"><option value="delta">Change vs parent</option><option value="candidate">Time per iteration</option></select></label>
+          <label>Runner cohort <select id="cohort"></select></label>
+          <label>Commits <select id="range"><option value="30">Latest 30</option><option value="100">Latest 100</option><option value="0">All commits</option></select></label>
+        </div>
+
+        <p id="chart-note" class="muted"></p>
+        <div class="latest" id="latest" hidden>
+          <span id="latest-label"></span>
+          <strong id="latest-value"></strong>
+          <a id="latest-commit"></a>
+        </div>
+        <div id="plot" class="plot">
+          <canvas id="chart" role="img" aria-label="Benchmark history. Exact values are in the commit results table."></canvas>
+          <div id="tooltip" class="tooltip" hidden></div>
+        </div>
+        <p id="chart-empty" class="muted" hidden></p>
+
+        <div class="table-wrap">
+          <table>
+            <caption>Commit results</caption>
+            <thead>
+              <tr><th scope="col">Commit</th><th scope="col">Date (UTC)</th><th scope="col">Time</th><th scope="col">vs parent</th><th scope="col">Run</th></tr>
+            </thead>
+            <tbody id="results"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+
+    <footer>Source measurements are recorded by GitHub Actions. Shared runner timings can vary between runs.</footer>
+  </main>
+</body>
+</html>
