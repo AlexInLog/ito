@@ -1,7 +1,11 @@
+from argparse import Namespace
+from contextlib import chdir
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import performance
 
@@ -126,6 +130,55 @@ class HistoryTest(unittest.TestCase):
             updated = json.loads((deployment / "history.json").read_text())
             self.assertNotEqual(updated["benchmarks"]["with/arg"], index["benchmarks"]["with/arg"])
             self.assertEqual(updated["benchmarks"]["other"], index["benchmarks"]["other"])
+
+    def test_revision_plans_and_replay_use_first_parent_history(self):
+        with tempfile.TemporaryDirectory() as root, chdir(root):
+            performance.git("init", "--quiet")
+            tree = subprocess.check_output(["git", "mktree"], input="", text=True).strip()
+
+            def revision(label, *parents):
+                headers = [f"tree {tree}", *(f"parent {parent}" for parent in parents)]
+                identity = "Fixture <fixture@example.org> 1700000000 +0000"
+                headers += [f"author {identity}", f"committer {identity}"]
+                commit = "\n".join([*headers, "", label, ""])
+                return subprocess.check_output(
+                    ["git", "hash-object", "-t", "commit", "-w", "--stdin"], input=commit, text=True,
+                ).strip()
+
+            base = revision("base")
+            first = revision("first main change", base)
+            side = revision("topic", base)
+            merge = revision("merge", first, side)
+            current = revision("new main change", merge)
+            expected = {"commit": merge, "baseline": first}
+            self.assertEqual(performance.plan_commits("pull_request", {}, merge), [expected])
+            self.assertEqual(performance.plan_commits("push", {"before": base}, merge), [
+                {"commit": first, "baseline": base}, expected,
+            ])
+            self.assertEqual(performance.plan_commits("workflow_dispatch", {}, current, merge[:10]), [expected])
+            with self.assertRaisesRegex(ValueError, "first-parent history"):
+                performance.plan_commits("workflow_dispatch", {}, current, side)
+
+            # Replaying the merge should preserve the newer result when publishing from current main.
+            artifacts = Path("artifacts")
+            artifacts.mkdir()
+            state = Path("state")
+            archive = state / "performance-data"
+            archive.mkdir(parents=True)
+            site = Path("site")
+            site.mkdir()
+            for sha, baseline, directory in ((merge, first, artifacts), (current, merge, archive)):
+                performance.write_json(directory / f"{sha}.json", {
+                    "schema": 1, "commit": sha, "baseline": baseline, "run_id": 100, "run_attempt": 1,
+                    "measurements": {"case": {"cpu": {"candidate": 1}}},
+                })
+            args = Namespace(
+                state=state, artifacts=artifacts, site=site, main=current, matrix=json.dumps({"include": [expected]}),
+            )
+            with patch.dict("os.environ", {"GITHUB_SERVER_URL": "https://github.com", "GITHUB_REPOSITORY": "example/project"}):
+                performance.publish(args)
+            index = performance.read_json(site / "history.json")
+            self.assertEqual([record["commit"] for record in index["commits"]], [merge, current])
 
 
 if __name__ == "__main__":

@@ -6,14 +6,12 @@ Repo: https://github.com/AlexInLog/ito
 ## Build and test
 
 - Build system: CMake (presets, `Ninja` generator) + Conan (fetched automatically via `cmake-conan` on first configure).
-- Tests: Catch2 + trompeloeil. Benchmarks: Google Benchmark, fetched via CodSpeed's fork (`CodSpeedHQ/codspeed-cpp`)
-  through `FetchContent`, not Conan. It no longer uses Catch2's benchmark macros.
+- Tests use Catch2 and trompeloeil. Benchmarks use upstream Google Benchmark through Conan.
 - `ITO_BUILD_TESTS`/`ITO_BUILD_BENCHMARKS` default to `OFF` (opt-in); enable them via the presets below rather than
   passing the cache variables directly.
 - Configure presets: `debug`, `release`, `lint` (debug + clang-tidy + cppcheck), `coverage`, `release-tests`/
   `debug-tests` (adds `ITO_BUILD_TESTS`), `benchmarks` (adds `ITO_BUILD_BENCHMARKS`, inherits `release`), and
   sanitizer presets `sanitize-asan`, `sanitize-tsan`, `sanitize-lsan`, `sanitize-ubsan`, `sanitize-msan`.
-  `codspeed-simulation`/`codspeed-walltime` are CI-only presets used by the CodSpeed workflow.
 - Build preset is always `build`; test presets are `tests` (default) or `sanitize` (sets ASAN/UBSAN/TSAN options).
 
   ```bash
@@ -138,14 +136,11 @@ Repo: https://github.com/AlexInLog/ito
 
 ## CI
 
-- GitHub Actions, split into separate jobs with least-privilege permissions per job (`tests`, `coverage`,
-  `benchmark-run`, `benchmark-report`, `benchmark-publish`) — don't collapse jobs back into one broad-permission
-  workflow.
-- Benchmarks run via `benchmark-action/github-action-benchmark`; results published to `gh-pages` only on push to
-  `main`, posted as a PR comment otherwise.
-- `codspeed.yml` runs the Google Benchmark suite through CodSpeed (`simulation` and `walltime` modes, via a matrix),
-  reporting with `CodSpeedHQ/action`, on push to `main`, on PRs, and on `workflow_dispatch`. This is a separate
-  pipeline from the `benchmark-run`/`benchmark-report`/`benchmark-publish` jobs above.
+- GitHub Actions grants permissions per job. Keep benchmark measurement, archive writes and Pages deployment in
+  separate jobs.
+- `performance.yml` compares the proposed PR merge with its first parent on the same runner. A `main` push compares
+  each new first-parent commit with its parent. The Actions summary reports the results and the main workflow archives
+  records on `gh-pages` before deploying the Pages dashboard. See [publishing and replay](README.md#publishing-and-replay).
 - Coverage: llvm-cov → SonarQube (`sonar.cfamily.compile-commands` fed from `build/compile_commands.json`).
 
 ## Code style

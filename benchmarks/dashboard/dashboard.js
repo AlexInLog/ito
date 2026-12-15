@@ -79,9 +79,9 @@ function showBenchmarks(focusSelection = false) {
 
 function setCohorts() {
     const previous = cohort.value;
-    const available = [...new Set(history.commits
+    const available = [...new Set([...history.commits].reverse()
         .filter((run) => timing(run)?.[view.value] !== undefined)
-        .map(cohortKey))].reverse();
+        .map(cohortKey))];
     cohort.replaceChildren();
     if (view.value === "delta") cohort.add(option("All cohorts", ""));
     for (const name of available) cohort.add(option(name));
@@ -117,7 +117,11 @@ function renderTable() {
         row.insertCell().textContent = date.format(new Date(run.commit_time));
         row.insertCell().textContent = time(measurement.candidate);
         const delta = row.insertCell();
-        delta.textContent = percent(measurement.delta);
+        const methodChanged = series[run.commit].status === "incomparable";
+        delta.textContent = methodChanged ? "Library changed" : percent(measurement.delta);
+        if (methodChanged) {
+            delta.title = `${run.runner.baseline_benchmark} → ${run.runner.benchmark}`;
+        }
         if (measurement.signal === "slower" || measurement.signal === "faster") {
             delta.className = measurement.signal;
         }
@@ -174,8 +178,11 @@ function render() {
     byId("plot").hidden = !latest;
     const empty = byId("chart-empty");
     empty.hidden = Boolean(latest) || !selected;
-    if (seriesError) empty.textContent = "Measurements for this benchmark are unavailable.";
+    if (seriesError) empty.textContent = "Measurements are unavailable. Reload the page to get the latest history.";
     else if (!series) empty.textContent = "Loading measurements…";
+    else if (view.value === "delta" && visible.some((run) => series[run.commit]?.status === "incomparable")) {
+        empty.textContent = "No paired changes in this range. Time per iteration includes the absolute timings.";
+    }
     else empty.textContent = "No measurements for this benchmark in the selected commits.";
     if (latest) {
         const latestTiming = timing(latest);
@@ -191,7 +198,8 @@ function render() {
     const note = byId("chart-note");
     note.hidden = !selected;
     note.textContent = view.value === "delta"
-        ? "Each point compares a commit with its parent on the same runner. Above zero is slower."
+        ? "Each point compares a commit with its parent on the same runner. Above zero is slower. "
+          + "Library changes appear in the table."
         : "Each point is the commit’s median time per iteration in the selected runner cohort.";
     renderTable();
     draw();

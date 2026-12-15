@@ -222,8 +222,9 @@ The [performance dashboard](https://alexinlog.github.io/ito/) shows main history
 groups, search, CPU and wall time, a commit range, and links to commits and workflow runs.
 Absolute timings are grouped by CPU model, runner OS, compiler and benchmark library.
 Use **Change vs parent** to compare same-runner deltas across commits. Shared hosts still vary
-within a run. Changes to benchmark code or libraries can also affect the measurements.
-Raw repetitions are available in the Actions artifacts for 30 days.
+within a run. Changes to benchmark code can affect the measurements. If the benchmark library
+changes, the report keeps absolute timings and omits paired deltas. Raw repetitions are available
+in the Actions artifacts for each attempt for 30 days.
 
 ### Publishing and replay
 
