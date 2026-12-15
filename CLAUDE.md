@@ -77,10 +77,10 @@ Repo: https://github.com/AlexInLog/ito
 - `details::intrusive_ready_node` — an entry in the loop's ready queue. Its static operations table dispatches
   `run()` to the concrete coroutine promise or scheduled callback. A frame is only ever
   queued through its own promise's node, at most once at a time.
-- `scheduled_callback` — returned by `loop::schedule(callback)`. The node's operations table also manages the
-  callable, with inline storage for small nothrow-movable callables and a heap fallback. Destroying the handle
-  before the callback runs cancels it. Before running, it moves the callback out, so the
-  captures are released right after the run and a callback may destroy its own `scheduled_callback`.
+- `scheduled_callback<F>` — returned by `loop::schedule(callback)`, with the concrete nothrow-movable callable
+  stored inline. `loop::schedule(callback, ito::type_erased)` returns `scheduled_callback<>` with small-buffer
+  storage and a heap fallback. Both cancel on destruction. Dispatch moves the callable to a local before invoking
+  it, so it can destroy its own handle. `loop::post(callback)` allocates a callback owned by the loop.
 - `details::timer_node` — one pending sleep, living in the sleep's awaitable. It holds the deadline and a pointer to
   the sleeping frame's promise; the loop keeps timers in an `intrusive_queue<timer_node>` sorted by deadline, and
   moves a due timer's frame onto the ready queue.

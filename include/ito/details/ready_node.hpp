@@ -25,12 +25,20 @@ namespace ito::details
         // timepoint -> till this timepoint (some other timers scheduled till this time)
         void run(std::optional<std::chrono::steady_clock::time_point> could_block_till) noexcept { m_ops->invoke(*this, could_block_till); }
 
+        // Called after the loop removes an entry during teardown. Only loop-owned entries destroy themselves here.
+        void discard() noexcept
+        {
+            if (m_ops->discard)
+                m_ops->discard(*this);
+        }
+
     protected:
         struct ops
         {
             using invoke_fn =
                 void (*)(intrusive_ready_node& self, std::optional<std::chrono::steady_clock::time_point> could_block_till) noexcept;
             invoke_fn invoke{};
+            void (*discard)(intrusive_ready_node& self) noexcept {};
         };
 
         explicit intrusive_ready_node(const ops& ops) noexcept

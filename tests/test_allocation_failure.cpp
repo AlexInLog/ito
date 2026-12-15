@@ -101,14 +101,31 @@ TEST_CASE("resolving a future queues its awaiter without allocating")
     REQUIRE(received == 42);
 }
 
-TEST_CASE("a callback that fails to allocate throws from schedule() and leaves the loop usable")
+TEST_CASE("a typed scheduled callback with a large capture does not allocate")
+{
+    ito::loop           loop{};
+    std::array<int, 16> payload{42};
+    int                 received{};
+
+    g_fail_next_allocation       = true;
+    const auto handle            = loop.schedule([payload, &received]() noexcept { received = payload.front(); });
+    const bool nothing_allocated = std::exchange(g_fail_next_allocation, false);
+    REQUIRE(nothing_allocated);
+
+    loop.run_until_complete([]() -> ito::coro<> {
+        co_return;
+    }());
+    REQUIRE(received == 42);
+}
+
+TEST_CASE("a type-erased callback that fails to allocate leaves the loop usable")
 {
     ito::loop           loop{};
     std::array<int, 16> padding{}; // too big to store inline, so schedule() allocates
 
     auto queue_big_callback = [&]() {
         g_fail_next_allocation = true;
-        return loop.schedule([padding]() noexcept { static_cast<void>(padding); });
+        return loop.schedule([padding]() noexcept { static_cast<void>(padding); }, ito::type_erased);
     };
     REQUIRE_THROWS_AS(queue_big_callback(), std::bad_alloc);
     g_fail_next_allocation = false;

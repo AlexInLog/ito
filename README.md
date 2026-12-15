@@ -33,12 +33,10 @@ What exists right now:
 - A `future<T>` or a sleep can only be awaited from an ito coroutine (`coro<T>`, or a task's body): waking it queues
   the awaiting coroutine's own node, which other coroutine types don't have. Awaiting one from a different coroutine
   type is a compile error.
-- `loop.schedule(callback)` — queues a plain callback to run on the next tick and returns an
-  `ito::scheduled_callback`. Destroying that handle before the callback runs cancels it, so keep it alive until
-  then; the compiler warns if you discard it. Callbacks must be `noexcept` (enforced at compile time): nothing awaits
-  a callback, so there's nowhere to deliver its exception, and errors belong in coroutines and promises instead.
-  Because a callback dies with its handle, it may reference whatever outlives the handle, such as the locals of the
-  coroutine that holds it. Resolving a promise from a callback is the typical use:
+- `loop.schedule(callback)` — queues a callback for the next tick and returns a `scheduled_callback<F>` that
+  stores the callable inline, regardless of capture size. The loop allocates no storage for it. The callable must
+  be nothrow-invocable and nothrow-movable. If you only need to keep the callback alive, bind it with
+  `const auto _ = loop.schedule(callback);`. Destroying the handle before invocation cancels the callback.
 
   ```cpp
   auto [promise, future] = ito::async::promise<int>::create();
@@ -46,13 +44,20 @@ What exists right now:
   const int  value       = co_await std::move(future);
   ```
 
+- `loop.schedule(callback, ito::type_erased)` — returns a `scheduled_callback<>` for storage alongside
+  callbacks of different types or for callables whose move may throw. Large, over-aligned, or potentially
+  throwing-move callables use heap storage.
+- `loop.post(callback)` — allocates a loop-owned callback and returns no handle. Prefer `schedule(callback)`
+  when the caller can keep a handle. The loop releases posted captures after invocation or discards the callback
+  during teardown. Captured references must stay valid for the callback's lifetime.
+
 What's *not* here yet (see [Roadmap](#roadmap)): multi-threading, work-stealing, I/O, cooperative cancellation.
 
 ### Scheduling order
 
 - `ito::loop` runs in ticks. At the start of a tick it moves every timer whose deadline has passed onto the ready
   queue, then runs exactly the entries that were queued at that point. Anything scheduled while the tick runs
-  (`schedule`, `create_task`, resumes) waits for the next tick, in FIFO order.
+  (`schedule`, `post`, `create_task`, resumes) waits for the next tick, in FIFO order.
 - When a `coro<T>` or `task<T>` finishes, the coroutine awaiting it resumes right away, without a trip through the
   queue.
 - Resolving or destroying a `promise<T>` never resumes the coroutine awaiting its `future<T>` inside that call: the

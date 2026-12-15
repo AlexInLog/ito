@@ -10,7 +10,7 @@ is the short public checklist; this file keeps the reasoning behind it.
   mixed deadlines pay a scan each. If that shows up, the candidates are a pairing heap behind the same `timer_node`,
   or bucketing deadlines into a timer wheel. A wheel trades exact deadlines for a fixed resolution, so it belongs with
   the reactor, where thousands of socket timeouts make that trade worth it.
-- **Scheduled callback move and destruction still dispatch indirectly:** the ready node's operations table now
+- **Type-erased scheduled callback move and destruction still dispatch indirectly:** the ready node's operations table now
   handles invocation and payload management, giving a 40-byte handle on typical 64-bit targets. A possible next
   step is to copy the bytes of trivially copyable callables on move and skip their destructor. A prototype on the
   previous layout cut 15–19% of the instructions in a burst of 1024 callbacks with no change in wall time.

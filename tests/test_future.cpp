@@ -58,11 +58,11 @@ TEST_CASE("future basics")
     {
         // held out here so it outlives the coroutine: if awaiting the ready future went through the queue, this would
         // run first and fail the mock, which expects no call
-        std::optional<ito::scheduled_callback> canary{};
-        const auto                             res = loop.run_until_complete([&]() -> ito::coro<int> {
+        std::optional<ito::scheduled_callback<>> canary{};
+        const auto                               res = loop.run_until_complete([&]() -> ito::coro<int> {
             auto [promise, fut] = ito::async::promise<int>::create();
             promise.set_result(10);
-            canary.emplace(loop.schedule([&]() noexcept { mock.call(0); }));
+            canary.emplace(loop.schedule([&]() noexcept { mock.call(0); }, ito::type_erased));
             co_return co_await std::move(fut);
         }());
 
@@ -101,18 +101,18 @@ TEST_CASE("future basics")
             auto [promise, fut] = ito::async::promise<int>::create();
             int value           = 10;
 
-            std::optional<ito::scheduled_callback> third{};
-            std::optional<ito::scheduled_callback> fourth{};
+            std::optional<ito::scheduled_callback<>> third{};
+            std::optional<ito::scheduled_callback<>> fourth{};
 
             const auto first        = loop.schedule([&]() noexcept { mock.call(0); });
             const auto second       = loop.schedule([&]() noexcept {
                 mock.call(1);
 
                 REQUIRE_FALSE(promise.is_settled());
-                third.emplace(loop.schedule([&]() noexcept { mock.call(3); }));
+                third.emplace(loop.schedule([&]() noexcept { mock.call(3); }, ito::type_erased));
                 promise.set_result(value);
                 REQUIRE(promise.is_settled());
-                fourth.emplace(loop.schedule([&]() noexcept { mock.call(4); }));
+                fourth.emplace(loop.schedule([&]() noexcept { mock.call(4); }, ito::type_erased));
             });
             const auto after_second = loop.schedule([&]() noexcept { mock.call(2); });
 

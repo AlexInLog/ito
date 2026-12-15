@@ -263,8 +263,8 @@ TEST_CASE("a task destroyed after its timer fired but before it resumed never re
         }(deadline, &resumed)));
 
         auto [done_promise, done] = ito::async::promise<>::create();
-        std::optional<ito::scheduled_callback> destroy{};
-        std::optional<ito::scheduled_callback> finish{};
+        std::optional<ito::scheduled_callback<>> destroy{};
+        std::optional<ito::scheduled_callback<>> finish{};
 
         // runs after `sleeper` has started and suspended: waits out the deadline, so the next tick starts by queueing
         // `sleeper`'s frame behind `destroy`, which then destroys the task while its frame is queued
@@ -272,10 +272,13 @@ TEST_CASE("a task destroyed after its timer fired but before it resumed never re
             while (std::chrono::steady_clock::now() < deadline)
             {
             }
-            destroy.emplace(loop.schedule([&]() noexcept {
-                sleeper.reset();
-                finish.emplace(loop.schedule([&]() noexcept { done_promise.set_result(); }));
-            }));
+            destroy.emplace(loop.schedule(
+                [&]() noexcept {
+                    sleeper.reset();
+                    finish.emplace(loop.schedule([&]() noexcept { done_promise.set_result(); }, ito::type_erased));
+                },
+                ito::type_erased
+            ));
         });
         co_await std::move(done);
     }());
