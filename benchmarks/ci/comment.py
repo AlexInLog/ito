@@ -10,12 +10,10 @@ import re
 import subprocess
 from zipfile import BadZipFile, ZipFile
 
-from performance import ADVISORY_PERCENT, METRICS, RESULT_LABELS, SHA, build_site, overview, read_json, write_json
+from performance import ADVISORY_PERCENT, METRICS, RESULT_LABELS, SHA, build_site, overview, read_json, summarize_timing, write_json
 
 MARKER = re.compile(r"<!-- ito-performance:(\d+):(\d+) -->")
 MAX_REPORT_BYTES = 256 * 1024
-SIGNALS = {"slower", "faster", "mixed", "steady"}
-STATUSES = {"paired", "added", "removed", "incomparable"}
 
 
 def report_from_zip(data):
@@ -40,30 +38,32 @@ def report_for_site(report, run):
     if not isinstance(measurements, dict) or not 1 <= len(measurements) <= 512:
         raise ValueError("invalid PR measurements")
 
+    comparable = runner["benchmark"] == runner["baseline_benchmark"]
     normalized = {}
     for name, row in measurements.items():
-        status = row["status"]
-        if not 1 <= len(name) <= 200 or status not in STATUSES:
+        if not 1 <= len(name) <= 200:
             raise ValueError("invalid benchmark")
+        sides = set(row["cpu"]["batch_times"])
+        if not sides or not sides <= {"base", "candidate"} or set(row["wall"]["batch_times"]) != sides:
+            raise ValueError("inconsistent benchmark timing sides")
+        if len(sides) == 2:
+            status = "paired" if comparable else "incomparable"
+        else:
+            status = "removed" if "base" in sides else "added"
         entry = {"status": status}
         for metric in METRICS:
-            timing = row[metric]
-            values = {}
-            if status != "added":
-                values["base"] = timing["base"]
-            if status != "removed":
-                values["candidate"] = timing["candidate"]
-            if any(type(value) not in (int, float) or not math.isfinite(value) or value <= 0
-                   for value in values.values()):
+            batch_times = row[metric]["batch_times"]
+            if any(not isinstance(times, list) or len(times) != 2 or
+                   any(type(value) not in (int, float) or not math.isfinite(value) or value <= 0 for value in times)
+                   for times in batch_times.values()):
                 raise ValueError("invalid benchmark timing")
-            if status == "paired":
-                delta, batches, signal = (timing[key] for key in ("delta", "batches", "signal"))
-                if (not isinstance(batches, list) or len(batches) != 2 or signal not in SIGNALS
-                        or any(type(value) not in (int, float) or not math.isfinite(value)
-                               for value in [delta, *batches])):
-                    raise ValueError("invalid paired comparison")
-                values.update(delta=delta, batches=batches, signal=signal)
-            entry[metric] = values
+            measurement = summarize_timing(batch_times, comparable=comparable)
+            if not all(math.isfinite(measurement[side]) for side in sides) or (
+                "delta" in measurement
+                and not all(math.isfinite(value) for value in [measurement["delta"], *measurement["batches"]])
+            ):
+                raise ValueError("benchmark timing out of range")
+            entry[metric] = measurement
         normalized[name] = entry
 
     return {
@@ -115,12 +115,12 @@ def load_report(read_report, run):
             report = read_report(run["id"], run["run_attempt"])
             if report is not None:
                 return report_for_site(report, run)
-        except (BadZipFile, KeyError, TypeError, ValueError, RecursionError, OverflowError, RuntimeError) as error:
-            print(f"Skipping invalid benchmark report ({type(error).__name__})")
+        except (BadZipFile, subprocess.CalledProcessError, KeyError, TypeError, ValueError, RuntimeError, OverflowError) as error:
+            print(f"Benchmark report unavailable ({type(error).__name__})")
     return None
 
 
-def publish(api, read_report, event, repository, server, pages_url=""):
+def publish(api, event, repository, server, *, archived=None, deployed_url=""):
     number = find_pull(api, event)
     if number is None:
         return
@@ -130,11 +130,12 @@ def publish(api, read_report, event, repository, server, pages_url=""):
     previous = [
         (tuple(map(int, marker.groups())), entry["id"], entry["body"])
         for entry in api("GET", comments_path)
-        if entry["user"]["login"] == "github-actions[bot]" and (marker := MARKER.match(entry["body"]))
+        if (entry["user"] or {}).get("login") == "github-actions[bot]" and (marker := MARKER.match(entry["body"]))
     ]
     version = run["id"], run["run_attempt"]
     latest = max(previous) if previous else None
-    if latest and (latest[0] > version or (latest[0] == version and not pages_url)):
+    archived = archived if archived and archived["number"] == number else None
+    if latest and (latest[0] > version or (latest[0] == version and not archived)):
         return
 
     link = f"{server}/{repository}/actions/runs/{version[0]}/attempts/{version[1]}"
@@ -143,12 +144,16 @@ def publish(api, read_report, event, repository, server, pages_url=""):
         if run["conclusion"] == "success"
         else "The benchmark comparison did not complete. Open the run for details."
     )
-    report = load_report(read_report, run)
-    if report:
-        outcome = render_overview(report)
     links = f"[Actions report]({link})"
-    if pages_url and report:
-        links = f"[Open interactive report]({pages_url.rstrip('/')}/pr/?number={number}) · {links}"
+    if archived:
+        outcome = archived["overview"]
+        owner, project = repository.split("/")
+        pages_host = f"{owner.lower()}.github.io"
+        default_url = f"https://{pages_host}" if project.lower() == pages_host else f"https://{pages_host}/{project}"
+        pages_url = deployed_url.rstrip("/") or default_url
+        links = f"[Open interactive report]({pages_url}/pr/?number={number}) · {links}"
+        if not deployed_url:
+            links += "\n\nIf Pages is still publishing, the report will be available after the next successful deployment."
     text = (
         f"<!-- ito-performance:{version[0]}:{version[1]} -->\n"
         f"### Performance · `{run['head_sha'][:12]}`\n\n"
@@ -175,8 +180,11 @@ def store_report(state, number, report):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--state", type=Path)
-    parser.add_argument("--site", type=Path)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("post")
+    archive = commands.add_parser("archive")
+    for option in ("state", "site", "metadata"):
+        archive.add_argument(f"--{option}", type=Path, required=True)
     args = parser.parse_args()
     repository = os.environ["GITHUB_REPOSITORY"]
 
@@ -209,8 +217,9 @@ def main():
         return report_from_zip(data)
 
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
-    if args.state is None:
-        publish(api, read_report, event, repository, os.environ["GITHUB_SERVER_URL"], os.environ.get("PAGES_URL", ""))
+    if args.command == "post":
+        publish(api, event, repository, os.environ["GITHUB_SERVER_URL"],
+                archived=json.loads(os.environ["ARCHIVED_REPORT"] or "null"), deployed_url=os.environ["PAGES_URL"])
         return
 
     number = find_pull(api, event)
@@ -218,6 +227,7 @@ def main():
         report = load_report(read_report, event["workflow_run"])
         if report and store_report(args.state, number, report):
             build_site(args.state, args.site, "HEAD")
+            write_json(args.metadata, {"number": number, "overview": render_overview(report)})
 
 
 if __name__ == "__main__":

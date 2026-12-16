@@ -27,6 +27,7 @@ jobs:
       artifact: ${{ steps.site.outputs.artifact }}
       revision: ${{ steps.site.outputs.revision }}
       source: ${{ steps.site.outputs.source }}
+      report: ${{ steps.site.outputs.report }}
     steps:
       # Only main's template and tools run here. The PR supplies JSON measurements.
       - uses: actions/checkout@v7
@@ -40,11 +41,13 @@ jobs:
         run: |
           state="$RUNNER_TEMP/performance-state"
           site="$RUNNER_TEMP/performance-site"
+          metadata="$RUNNER_TEMP/archived-report.json"
           source benchmarks/ci/pages.sh
           prepare_pages_state "$state"
-          python3 benchmarks/ci/comment.py --state "$state" --site "$site"
-          if [[ -f "$site/pr/index.html" ]]; then
+          python3 benchmarks/ci/comment.py archive --state "$state" --site "$site" --metadata "$metadata"
+          if [[ -f "$metadata" ]]; then
             publish_pages_state "$state" performance-prs
+            printf 'report=%s\n' "$(cat "$metadata")" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/upload-pages-artifact@v5
         if: steps.site.outputs.artifact != ''
@@ -68,12 +71,11 @@ jobs:
 
   comment:
     name: Post benchmark overview
-    needs: deploy
+    needs: [archive, deploy]
     if: ${{ !cancelled() && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion != 'cancelled' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
-      actions: read
       contents: read
       pull-requests: write
     steps:
@@ -83,5 +85,6 @@ jobs:
           persist-credentials: false
       - env:
           GH_TOKEN: ${{ github.token }}
+          ARCHIVED_REPORT: ${{ needs.archive.outputs.report }}
           PAGES_URL: ${{ needs.deploy.result == 'success' && needs.deploy.outputs.url || '' }}
-        run: python3 benchmarks/ci/comment.py
+        run: python3 benchmarks/ci/comment.py post

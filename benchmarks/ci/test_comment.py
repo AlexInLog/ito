@@ -1,6 +1,7 @@
 from io import BytesIO
 import json
 from pathlib import Path
+from subprocess import CalledProcessError
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, call
@@ -33,10 +34,9 @@ class CommentTest(unittest.TestCase):
             "base": {"repo": {"id": 4}, "ref": "main"},
         }
         self.api = Mock()
-        self.read_report = Mock(return_value=None)
 
-    def publish(self):
-        comment.publish(self.api, self.read_report, self.event, self.repository, "https://github.com")
+    def publish(self, **options):
+        comment.publish(self.api, self.event, self.repository, "https://github.com", **options)
 
     def test_posts_report_link_for_matching_fork(self):
         self.api.side_effect = [[self.pull], [], None]
@@ -49,27 +49,36 @@ class CommentTest(unittest.TestCase):
         self.assertEqual((method, path), ("POST", "issues/53/comments"))
         self.assertIn("https://github.com/maintainer/project/actions/runs/40/attempts/2", body["body"])
 
-    def test_posts_counts_top_changes_and_pages_link(self):
-        timing = {"signal": "slower", "base": 100, "candidate": 112, "delta": 12, "batches": [11, 13]}
-        self.read_report.return_value = sample_report({
-            "bm_coro/16|`@someone": {"status": "paired", "cpu": timing, "wall": timing},
-        })
+    def test_archived_link_survives_skipped_deploy_and_can_be_refreshed(self):
+        timing = {"batch_times": {"base": [100, 100], "candidate": [111, 113]}}
+        report = sample_report({"bm_coro/16|`@someone": {"cpu": timing, "wall": timing}})
+        archived = {"number": 53, "overview": comment.render_overview(comment.report_for_site(report, self.run))}
         self.api.side_effect = [[self.pull], [], None]
-        comment.publish(self.api, self.read_report, self.event, self.repository, "https://github.com",
-                        "https://maintainer.github.io/project/")
-        self.read_report.assert_called_once_with(40, 2)
+        self.publish(archived=archived)
+
         body = self.api.call_args.args[2]["body"]
         self.assertIn("1 slower", body)
         self.assertIn("| `bm_coro/16???someone` | 100 ns | 112 ns | +12.0% |", body)
         self.assertNotIn("@someone", body)
         self.assertIn("https://maintainer.github.io/project/pr/?number=53", body)
+        self.assertIn("after the next successful deployment", body)
 
-    def test_failed_comparison_updates_comment_without_loading_overview(self):
+        bot = {"id": 99, "user": {"login": "github-actions[bot]"}, "body": body}
+        self.api.side_effect = [[self.pull], [bot], None]
+        self.publish(archived=archived, deployed_url="https://project.example.org/")
+        method, path, body = self.api.call_args.args
+        self.assertEqual((method, path), ("PATCH", "issues/comments/99"))
+        self.assertIn("https://project.example.org/pr/?number=53", body["body"])
+        self.assertNotIn("after the next successful deployment", body["body"])
+
+    def test_failed_comparison_still_posts_actions_link(self):
         self.run["conclusion"] = "failure"
         self.api.side_effect = [[self.pull], [], None]
         self.publish()
-        self.read_report.assert_not_called()
-        self.assertIn("did not complete", self.api.call_args.args[2]["body"])
+        body = self.api.call_args.args[2]["body"]
+        self.assertIn("did not complete", body)
+        self.assertIn("Actions report", body)
+        self.assertNotIn("interactive report", body)
 
     def test_updates_only_bot_comment_and_preserves_a_newer_result(self):
         bot = {"id": 99, "user": {"login": "github-actions[bot]"}, "body": "<!-- ito-performance:40:1 -->"}
@@ -111,10 +120,49 @@ class ReportArchiveTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "unexpected PR report archive"):
                     comment.report_from_zip(invalid.getvalue())
 
+    def test_publisher_derives_metrics_from_absolute_pairs(self):
+        timing = {
+            "batch_times": {"base": [100, 200], "candidate": [80, 100]},
+            "base": 3, "candidate": 7, "delta": 99, "batches": [99, 99], "signal": "slower",
+        }
+        report = sample_report({"case": {"status": "paired", "cpu": timing, "wall": timing}})
+        run = {"id": 40, "run_attempt": 2}
+
+        record = comment.report_for_site(report, run)["measurements"]["case"]
+        self.assertEqual(record["status"], "paired")
+        measurement = record["cpu"]
+        self.assertEqual((measurement["base"], measurement["candidate"]), (150, 90))
+        self.assertAlmostEqual(measurement["delta"], -35)
+        self.assertEqual(measurement["signal"], "faster")
+
+        report["runner"]["baseline_benchmark"] = "previous engine"
+        record = comment.report_for_site(report, run)["measurements"]["case"]
+        self.assertEqual(record, {
+            "status": "incomparable",
+            "cpu": {"base": 150, "candidate": 90},
+            "wall": {"base": 150, "candidate": 90},
+        })
+
+    def test_failed_artifact_fetch_returns_no_report(self):
+        failed = Mock(side_effect=CalledProcessError(1, ["gh", "api"]))
+        run = {"id": 40, "run_attempt": 2, "conclusion": "success"}
+        self.assertIsNone(comment.load_report(failed, run))
+
+    def test_overview_ranks_and_limits_both_directions(self):
+        measurements = {}
+        for delta in (7, -13, -40, 35, 18, -11, 42, -25):
+            timing = {"batch_times": {"base": [100, 100], "candidate": [100 + delta, 100 + delta]}}
+            measurements[f"case{delta:+}"] = {"cpu": timing, "wall": timing}
+        record = comment.report_for_site(sample_report(measurements), {"id": 40, "run_attempt": 2})
+
+        overview = comment.render_overview(record)
+        self.assertIn("4 slower · 4 faster", overview)
+        rows = [line.split("`")[1] for line in overview.splitlines() if line.startswith("| `")]
+        self.assertEqual(rows, ["case+42", "case+35", "case+18", "case-40", "case-25", "case-13"])
 
     def test_site_keeps_pr_data_as_json_and_replay_cannot_replace_newer_attempt(self):
         name = "</script><script>unexpected()</script>"
-        timing = {"signal": "slower", "base": 100, "candidate": 112, "delta": 12, "batches": [11, 13]}
+        timing = {"batch_times": {"base": [100, 100], "candidate": [111, 113]}}
         data = sample_report({name: {"status": "paired", "cpu": timing, "wall": timing}})
         data["unexpected"] = "unused field"
         record = comment.report_for_site(data, {"id": 40, "run_attempt": 2})

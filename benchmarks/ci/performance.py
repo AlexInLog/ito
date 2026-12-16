@@ -89,7 +89,15 @@ def signal(deltas):
     return "steady"
 
 
-def compare(baseline, candidate, *, comparable=True):
+def summarize_timing(batch_times, *, comparable):
+    measurement = {side: median(times) for side, times in batch_times.items()}
+    if comparable and len(batch_times) == 2:
+        deltas = [(b / a - 1) * 100 for a, b in zip(batch_times["base"], batch_times["candidate"])]
+        measurement.update(delta=median(deltas), batches=deltas, signal=signal(deltas))
+    return measurement
+
+
+def compare(baseline, candidate, *, comparable=True, include_batch_times=False):
     base = [batch_medians(batch) for batch in baseline]
     head = [batch_medians(batch) for batch in candidate]
     if len(base) != 2 or len(head) != 2:
@@ -107,14 +115,11 @@ def compare(baseline, candidate, *, comparable=True):
             status = "added" if after else "removed"
         entry = {"status": status}
         for metric in METRICS:
-            measurement = {}
-            if before:
-                measurement["base"] = median(batch[metric] for batch in before)
-            if after:
-                measurement["candidate"] = median(batch[metric] for batch in after)
-            if status == "paired":
-                deltas = [(b[metric] / a[metric] - 1) * 100 for a, b in zip(before, after)]
-                measurement.update(delta=median(deltas), batches=deltas, signal=signal(deltas))
+            batch_times = {side: [batch[metric] for batch in batches]
+                           for side, batches in (("base", before), ("candidate", after)) if batches}
+            measurement = summarize_timing(batch_times, comparable=comparable)
+            if include_batch_times:
+                measurement["batch_times"] = batch_times
             entry[metric] = measurement
         result[name] = entry
     return result
@@ -210,8 +215,9 @@ def measure(args):
     context = results["candidate"][0]["context"]
     baseline_benchmark = benchmark_engine(args.base_dir, base_context)
     candidate_benchmark = benchmark_engine(args.candidate_dir, context)
+    pull_request = os.environ.get("GITHUB_EVENT_NAME") == "pull_request"
     measurements = compare(results["base"], results["candidate"],
-                           comparable=baseline_benchmark == candidate_benchmark)
+                           comparable=baseline_benchmark == candidate_benchmark, include_batch_times=pull_request)
     hardware = context.get("cpu_info", "").strip()
     if not hardware:
         hardware = next(
@@ -238,7 +244,7 @@ def measure(args):
         },
         "measurements": measurements,
     }
-    filename = "report.json" if os.environ.get("GITHUB_EVENT_NAME") == "pull_request" else f"{args.commit}.json"
+    filename = "report.json" if pull_request else f"{args.commit}.json"
     write_json(args.output / filename, result)
     with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as file:
         file.write(summary(result, f'{os.environ["GITHUB_SERVER_URL"]}/{os.environ["GITHUB_REPOSITORY"]}'))

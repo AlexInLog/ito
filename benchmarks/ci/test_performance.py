@@ -24,6 +24,32 @@ def report(rows, unit="ns"):
 
 
 class ComparisonTest(unittest.TestCase):
+    def test_compares_within_batches_and_converts_units(self):
+        base = [
+            report([("bm_coro/16", 10), ("bm_coro/16", 11), ("bm_coro/16", 99)]),
+            report([("bm_coro/16", 0.020)], "us"),
+        ]
+        candidate = [
+            report([("bm_coro/16", 12.1)]), report([("bm_coro/16", 26)]),
+        ]
+        result = performance.compare(base, candidate)["bm_coro/16"]
+        self.assertAlmostEqual(result["cpu"]["base"], 15.5)
+        self.assertAlmostEqual(result["cpu"]["candidate"], 19.05)
+        self.assertAlmostEqual(result["cpu"]["delta"], 20)
+        self.assertEqual(result["cpu"]["signal"], "slower")
+
+    def test_library_change_retains_timings_without_a_paired_delta(self):
+        baseline = [report([("common", 6)])] * 2
+        candidate = [report([("common", 1)])] * 2
+
+        result = performance.compare(baseline, candidate, comparable=False)["common"]
+
+        self.assertEqual(result, {
+            "status": "incomparable",
+            "cpu": {"base": 6, "candidate": 1},
+            "wall": {"base": 12, "candidate": 2},
+        })
+
     def test_disagreeing_batches_and_benchmark_additions(self):
         base = [report([("common", 10), ("old", 2)])] * 2
         candidate = [

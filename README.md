@@ -226,11 +226,12 @@ within a run. Changes to benchmark code can affect the measurements. If the benc
 changes, the report keeps absolute timings and omits paired deltas. Raw repetitions are available
 in the Actions artifacts for each attempt for 30 days.
 
-After a PR benchmark run, **Performance PR report** updates one comment with the result counts,
-the largest flagged CPU changes, and a link to the Actions run. Once Pages deploys the report,
-the comment also links to an interactive comparison with name, group, and result filters,
-CPU and wall-time views, and sorting. Pages keeps the latest successful report for each PR.
-The report uses a template from `main` and validated measurement data from the PR run.
+After a PR benchmark run, **Performance PR report** updates one comment with a link to the Actions
+run. If the results were archived, the comment also shows the result counts, the largest flagged
+CPU changes, and a stable link to the interactive report. That link serves the latest successful
+report for the PR after Pages deploys it, including when a later workflow publishes the site.
+The report supports name, group, and result filters, CPU and wall-time views, and sorting.
+Trusted code on `main` computes the published deltas from the PR run's per-batch timings.
 
 ### Publishing and replay
 
