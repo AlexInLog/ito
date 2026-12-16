@@ -218,8 +218,9 @@ runs three repetitions per benchmark. The Actions summary reports the median of 
 percentage changes for CPU and wall time. A CPU change is flagged when both pairs agree outside
 the 5% band. Flags are advisory. A failure to build or measure still fails the job.
 
-The [performance dashboard](https://alexinlog.github.io/ito/) shows main history with benchmark
-groups, search, CPU and wall time, a commit range, and links to commits and workflow runs.
+The [performance dashboard](https://alexinlog.github.io/ito/) opens with every benchmark in one
+searchable table, showing its latest CPU timing and a graph of recent changes. Click a benchmark
+to expand its CPU and wall-time history with runner and commit filters and links to workflow runs.
 Absolute timings are grouped by CPU model, runner OS, compiler and benchmark library.
 Use **Change vs parent** to compare same-runner deltas across commits. Shared hosts still vary
 within a run. Changes to benchmark code can affect the measurements. If the benchmark library
