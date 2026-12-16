@@ -131,6 +131,24 @@ class HistoryTest(unittest.TestCase):
             self.assertNotEqual(updated["benchmarks"]["with/arg"], index["benchmarks"]["with/arg"])
             self.assertEqual(updated["benchmarks"]["other"], index["benchmarks"]["other"])
 
+    def test_dashboard_overview_limits_trends_and_preserves_gaps(self):
+        history = [{"commit": f"{index:040x}", "measurements": {}} for index in range(32)]
+        older = {"status": "paired", "cpu": {"candidate": 20, "delta": 4}}
+        latest = {"status": "incomparable", "cpu": {"candidate": 22}}
+        history[0]["measurements"]["older-only"] = older
+        history[29]["measurements"]["case"] = older
+        history[31]["measurements"]["case"] = latest
+
+        with tempfile.TemporaryDirectory() as root:
+            site = Path(root)
+            performance.write_site_history(site, "https://github.com/example/project", history)
+            results = performance.read_json(site / "history.json")["overview"]
+
+        self.assertEqual(results["case"]["latest"], latest)
+        self.assertEqual(results["case"]["trend"], [None] * 27 + [4, None, None])
+        self.assertEqual(results["older-only"]["latest"], older)
+        self.assertEqual(results["older-only"]["trend"], [None] * 30)
+
     def test_revision_plans_and_replay_use_first_parent_history(self):
         with tempfile.TemporaryDirectory() as root, chdir(root):
             performance.git("init", "--quiet")

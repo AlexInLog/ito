@@ -18,23 +18,30 @@
       </div>
       <nav aria-label="Project links">
         <a id="repository" hidden>Repository ↗</a>
-        <a href="dev/bench/">Legacy results ↗</a>
       </nav>
     </header>
 
     <p id="status" role="status">Loading benchmark history…</p>
-    <div id="explorer" class="explorer" hidden>
-      <aside class="panel sidebar" aria-label="Benchmarks">
-        <h2>Benchmarks</h2>
-        <label for="search">Search</label>
-        <input id="search" type="search" placeholder="Filter by name">
-        <label for="group">Group</label>
-        <select id="group"><option value="">All groups</option></select>
-        <p id="match-count" class="muted" aria-live="polite"></p>
-        <div id="benchmarks" class="benchmark-list"></div>
-      </aside>
+    <div id="explorer" hidden>
+      <div class="overview-controls">
+        <label>Benchmark <input id="search" type="search" placeholder="Filter by name"></label>
+        <label>Group <select id="group"><option value="">All groups</option></select></label>
+        <label>Sort <select id="sort"><option value="slowdown">Largest slowdown</option><option value="name">Group and name</option></select></label>
+      </div>
+      <div class="overview-meta muted">
+        <p id="match-count" aria-live="polite"></p>
+        <p>CPU changes vs parent over the latest 30 recorded commits. Each graph has its own scale.</p>
+      </div>
+      <div class="overview-wrap panel">
+        <table class="overview" aria-label="Benchmark overview">
+          <thead>
+            <tr><th scope="col">Benchmark</th><th scope="col">Latest CPU time</th><th scope="col">vs parent</th><th scope="col">Recent changes</th></tr>
+          </thead>
+          <tbody id="benchmarks"></tbody>
+        </table>
+      </div>
 
-      <section class="panel graph" aria-labelledby="selected-name">
+      <section id="benchmark-details" class="graph" aria-labelledby="selected-name" hidden>
         <div class="graph-header">
           <div>
             <p id="selected-group" class="project"></p>

@@ -277,16 +277,23 @@ def write_site_history(site, repository, history):
 
     (site / "series").mkdir(exist_ok=True)
     series_paths = {}
+    benchmark_overview = {}
+    recent = [record["commit"] for record in commits[-30:]]
     for name, measurements in sorted(series.items()):
         content = json_bytes(measurements)
         filename = hashlib.sha256(content).hexdigest()
         series_paths[name] = f"series/{filename}.json"
         (site / series_paths[name]).write_bytes(content)
+        benchmark_overview[name] = {
+            "latest": measurements[next(reversed(measurements))],
+            "trend": [measurements.get(sha, {}).get("cpu", {}).get("delta") for sha in recent],
+        }
     write_json(site / "history.json", {
         "schema": 1,
         "repository": repository,
         "commits": commits,
         "benchmarks": series_paths,
+        "overview": benchmark_overview,
     })
 
 
