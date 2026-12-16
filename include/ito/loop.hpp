@@ -138,7 +138,7 @@ namespace ito
     {
         struct alignas(void*) storage
         {
-            std::array<std::byte, 2 * sizeof(void*)> bytes{};
+            std::array<std::byte, 1 * sizeof(void*)> bytes{};
         };
 
         struct callback_ops : ops
