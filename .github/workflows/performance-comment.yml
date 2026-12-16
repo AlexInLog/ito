@@ -1,0 +1,90 @@
+name: Performance PR report
+
+on:
+  workflow_run:
+    workflows: [Performance]
+    types: [completed]
+
+permissions: {}
+
+# Serialize Pages publication and comment updates with main history publication.
+# Main completions do not run the PR report jobs.
+concurrency:
+  group: performance-${{ github.event.workflow_run.event == 'pull_request' && 'main' || github.run_id }}
+  queue: max
+
+jobs:
+  archive:
+    name: Prepare hosted benchmark report
+    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: read
+    outputs:
+      artifact: ${{ steps.site.outputs.artifact }}
+      revision: ${{ steps.site.outputs.revision }}
+      source: ${{ steps.site.outputs.source }}
+      report: ${{ steps.site.outputs.report }}
+    steps:
+      # Only main's template and tools run here. The PR supplies JSON measurements.
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Archive report and prepare site
+        id: site
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          state="$RUNNER_TEMP/performance-state"
+          site="$RUNNER_TEMP/performance-site"
+          metadata="$RUNNER_TEMP/archived-report.json"
+          source benchmarks/ci/pages.sh
+          prepare_pages_state "$state"
+          python3 benchmarks/ci/comment.py archive --state "$state" --site "$site" --metadata "$metadata"
+          if [[ -f "$metadata" ]]; then
+            publish_pages_state "$state" performance-prs
+            printf 'report=%s\n' "$(cat "$metadata")" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-pages-artifact@v5
+        if: steps.site.outputs.artifact != ''
+        with:
+          name: ${{ steps.site.outputs.artifact }}
+          path: ${{ runner.temp }}/performance-site
+          retention-days: 7
+
+  deploy:
+    needs: archive
+    if: needs.archive.outputs.artifact != ''
+    uses: ./.github/workflows/performance-deploy.yml
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    with:
+      artifact: ${{ needs.archive.outputs.artifact }}
+      revision: ${{ needs.archive.outputs.revision }}
+      source: ${{ needs.archive.outputs.source }}
+
+  comment:
+    name: Post benchmark overview
+    needs: [archive, deploy]
+    if: ${{ !cancelled() && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion != 'cancelled' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          ARCHIVED_REPORT: ${{ needs.archive.outputs.report }}
+          PAGES_URL: ${{ needs.deploy.result == 'success' && needs.deploy.outputs.url || '' }}
+        run: python3 benchmarks/ci/comment.py post

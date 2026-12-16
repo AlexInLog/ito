@@ -1,6 +1,6 @@
 # ito
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![Quality Gate Status](https://sonarcloud.io/api/project_badges/measure?project=AlexInLog_ito&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=AlexInLog_ito) [![Coverage](https://sonarcloud.io/api/project_badges/measure?project=AlexInLog_ito&metric=coverage)](https://sonarcloud.io/summary/new_code?id=AlexInLog_ito) [![CodSpeed Badge](https://img.shields.io/endpoint?url=https://app.codspeed.io//badge.json)](https://app.codspeed.io//AlexInLog/ito?utm_source=badge)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) [![Quality Gate Status](https://sonarcloud.io/api/project_badges/measure?project=AlexInLog_ito&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=AlexInLog_ito) [![Coverage](https://sonarcloud.io/api/project_badges/measure?project=AlexInLog_ito&metric=coverage)](https://sonarcloud.io/summary/new_code?id=AlexInLog_ito)
 
 A C++20 async runtime, aiming for an `asyncio`-style API with a work-stealing scheduler and an `io_uring`-based reactor.
 
@@ -203,8 +203,48 @@ ctest --preset sanitize
 
 ## Benchmarks
 
-Benchmarks live in `benchmarks/` and run via Google Benchmarks but patched by [codspeed.io](https://codspeed.io/). CI tracks results over time and posts
-regressions as PR comments. Historical results at [codspeed](https://app.codspeed.io/AlexInLog/ito)
+Build and run the Google Benchmark suite locally with Conan 2, CMake and Ninja.
+
+```sh
+cmake --preset benchmarks
+cmake --build --preset build --target ito_benchmarks
+./build/bin/ito_benchmarks --benchmark_filter='bm_(call|start).*'
+```
+
+The **Performance** workflow builds the proposed merge and its exact `main` base for each PR. On a
+`main` push it compares each new first-parent commit with its parent. Both versions use Release
+builds and the same runner, in baseline → candidate → candidate → baseline order. Each process
+runs three repetitions per benchmark. The Actions summary reports the median of the two paired
+percentage changes for CPU and wall time. A CPU change is flagged when both pairs agree outside
+the 5% band. Flags are advisory. A failure to build or measure still fails the job.
+
+The [performance dashboard](https://alexinlog.github.io/ito/) shows main history with benchmark
+groups, search, CPU and wall time, a commit range, and links to commits and workflow runs.
+Absolute timings are grouped by CPU model, runner OS, compiler and benchmark library.
+Use **Change vs parent** to compare same-runner deltas across commits. Shared hosts still vary
+within a run. Changes to benchmark code can affect the measurements. If the benchmark library
+changes, the report keeps absolute timings and omits paired deltas. Raw repetitions are available
+in the Actions artifacts for each attempt for 30 days.
+
+After a PR benchmark run, **Performance PR report** updates one comment with a link to the Actions
+run. If the results were archived, the comment also shows the result counts, the largest flagged
+CPU changes, and a stable link to the interactive report. That link serves the latest successful
+report for the PR after Pages deploys it, including when a later workflow publishes the site.
+The report supports name, group, and result filters, CPU and wall-time views, and sorting.
+Trusted code on `main` computes the published deltas from the PR run's per-batch timings.
+
+### Publishing and replay
+
+Set **Settings → Pages → Build and deployment → Source** to **GitHub Actions**. The workflow stores
+one versioned JSON record per commit under `performance-data/` on `gh-pages` and deploys a static
+site from those records. It uses the repository's built-in token. Allow Actions to push to
+`gh-pages` if branch rules restrict it, and allow `main` to deploy to the `github-pages` environment.
+The [older Catch2 dashboard](https://alexinlog.github.io/ito/dev/bench/) remains at its original path.
+
+To remeasure or fill a gap, run **Actions → Performance → Run workflow** on `main` with the commit
+SHA, or leave it blank for the current tip. The target must be on main's first-parent history and
+both revisions must build a JSON-capable Google Benchmark suite. Commits from before the Google
+Benchmark migration may need the older dashboard instead.
 
 ## License
 

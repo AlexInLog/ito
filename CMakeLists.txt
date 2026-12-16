@@ -158,7 +158,10 @@ if(ITO_ENABLE_COVERAGE)
 endif()
 
 if(ITO_BUILD_TESTS)
-    set(CONAN_INSTALL_ARGS "${CONAN_INSTALL_ARGS};-o ito/*:with_tests=True")
+    list(APPEND CONAN_INSTALL_ARGS "-o ito/*:with_tests=True")
+endif()
+if(ITO_BUILD_BENCHMARKS)
+    list(APPEND CONAN_INSTALL_ARGS "-o ito/*:with_benchmarks=True")
 endif()
 
 
@@ -206,26 +209,8 @@ if(ITO_BUILD_TESTS)
         )
 endif()
 
-if (ITO_BUILD_BENCHMARKS)
-    set(BENCHMARK_DOWNLOAD_DEPENDENCIES ON CACHE BOOL "" FORCE)
-    set(BENCHMARK_ENABLE_GTEST_TESTS OFF CACHE BOOL "" FORCE)
-    set(BENCHMARK_ENABLE_WERROR OFF CACHE BOOL "" FORCE)
-    set(BENCHMARK_ENABLE_TESTING OFF CACHE BOOL "" FORCE)
-
-    include(FetchContent)
-    FetchContent_Declare(
-      google_benchmark
-      GIT_REPOSITORY https://github.com/CodSpeedHQ/codspeed-cpp
-      SOURCE_SUBDIR google_benchmark
-      GIT_TAG v2.4.0
-      SYSTEM
-    )
-
-    FetchContent_MakeAvailable(google_benchmark)
-
-    target_compile_options(benchmark_main PRIVATE -Wno-error)
-    target_compile_options(benchmark PUBLIC -Wno-c2y-extensions PRIVATE -Wno-error)
-
+if(ITO_BUILD_BENCHMARKS)
+    find_package(benchmark CONFIG REQUIRED)
     add_subdirectory(benchmarks)
 endif()
 

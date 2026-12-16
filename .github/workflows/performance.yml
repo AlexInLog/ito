@@ -1,0 +1,168 @@
+name: Performance
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Optional main commit SHA to measure again
+        type: string
+
+permissions:
+  contents: read
+
+# Keep archive updates and deployments in the same order. PRs run independently.
+concurrency:
+  group: performance-${{ github.event_name == 'pull_request' && github.run_id || 'main' }}
+  queue: max
+
+jobs:
+  plan:
+    name: Select revisions
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      count: ${{ steps.plan.outputs.count }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s benchmarks/ci
+      - name: Plan comparisons
+        id: plan
+        env:
+          BENCHMARK_REVISION: ${{ inputs.revision }}
+        run: python3 benchmarks/ci/performance.py plan >> "$GITHUB_OUTPUT"
+
+  compare:
+    name: ${{ github.event_name == 'pull_request' && 'Compare PR benchmarks' || format('Compare benchmarks ({0})', matrix.commit) }}
+    needs: plan
+    if: needs.plan.outputs.count != '0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      CC: clang-18
+      CXX: clang++-18
+      BASE: ${{ matrix.baseline }}
+      CANDIDATE: ${{ matrix.commit }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Conan
+        run: |
+          python3 -m venv "$RUNNER_TEMP/conan-env"
+          "$RUNNER_TEMP/conan-env/bin/pip" install conan==2.35.0
+          echo "$RUNNER_TEMP/conan-env/bin" >> "$GITHUB_PATH"
+          echo "CONAN_HOME=$RUNNER_TEMP/ito-conan" >> "$GITHUB_ENV"
+      - name: Build both revisions in Release
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/ito-base" "$BASE"
+          git worktree add --detach "$RUNNER_TEMP/ito-candidate" "$CANDIDATE"
+          for source in "$RUNNER_TEMP/ito-base" "$RUNNER_TEMP/ito-candidate"; do
+            (
+              cd "$source"
+              cmake --preset benchmarks
+              cmake --build --preset build --target ito_benchmarks
+            )
+          done
+      - name: Measure both revisions on this runner
+        run: |
+          python3 benchmarks/ci/performance.py measure \
+            --base-dir "$RUNNER_TEMP/ito-base" --candidate-dir "$RUNNER_TEMP/ito-candidate" \
+            --baseline "$BASE" --commit "$CANDIDATE" --output "$RUNNER_TEMP/performance"
+      - name: Upload raw benchmark results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: perf-raw-${{ matrix.commit }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/performance/raw/*.json
+          retention-days: 30
+      - name: Upload PR comparison data
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          name: perf-report-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/performance/report.json
+          retention-days: 30
+          if-no-files-found: error
+      - name: Upload main history record
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          name: perf-history-${{ matrix.commit }}
+          path: ${{ runner.temp }}/performance/${{ matrix.commit }}.json
+          if-no-files-found: error
+          overwrite: true
+
+  archive:
+    name: Update benchmark history
+    needs: [plan, compare]
+    if: >-
+      ${{ !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' &&
+          needs.plan.result == 'success' && needs.plan.outputs.count != '0' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      artifact: ${{ steps.site.outputs.artifact }}
+      revision: ${{ steps.site.outputs.revision }}
+      source: ${{ steps.site.outputs.source }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: perf-history-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/performance-results
+      - name: Archive results and prepare site
+        id: site
+        env:
+          MATRIX: ${{ needs.plan.outputs.matrix }}
+        run: |
+          results="$RUNNER_TEMP/performance-results"
+          state="$RUNNER_TEMP/performance-state"
+          site="$RUNNER_TEMP/performance-site"
+          shopt -s nullglob
+          records=("$results"/*.json)
+          if (( ${#records[@]} == 0 )); then
+            echo "::error::No successful main benchmark results to publish"
+            exit 1
+          fi
+
+          source benchmarks/ci/pages.sh
+          prepare_pages_state "$state"
+          python3 benchmarks/ci/performance.py publish \
+            --state "$state" --artifacts "$results" --site "$site" \
+            --main HEAD --matrix "$MATRIX"
+          publish_pages_state "$state" performance-data
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          name: ${{ steps.site.outputs.artifact }}
+          path: ${{ runner.temp }}/performance-site
+          retention-days: 7
+
+  deploy:
+    needs: archive
+    uses: ./.github/workflows/performance-deploy.yml
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    with:
+      artifact: ${{ needs.archive.outputs.artifact }}
+      revision: ${{ needs.archive.outputs.revision }}
+      source: ${{ needs.archive.outputs.source }}

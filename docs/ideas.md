@@ -62,7 +62,7 @@ which used to be step one, is done: frames, callbacks and timers are all intrusi
 2. **Single-threaded sync primitives:** `event`, `mutex`, `semaphore`, `channel<T>`. Each is small, and each pushes
    towards intrusive waiter lists, where the node lives in the awaiter and unlinks itself on cancellation. The same
    intrusive node design as the ready queue applies to their waiter lists.
-3. **Allocation work:** a per-loop frame pool via `promise_type::operator new`, measured with the existing CodSpeed
+3. **Allocation work:** a per-loop frame pool via `promise_type::operator new`, measured with the existing Google Benchmark
    setup.
 4. **Reactor:** epoll first as a baseline, then io_uring. Timers become the `epoll_wait` timeout or
    `IORING_OP_TIMEOUT` and replace `std::this_thread::sleep_until`.

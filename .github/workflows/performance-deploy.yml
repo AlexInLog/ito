@@ -1,0 +1,52 @@
+name: Deploy performance dashboard
+
+on:
+  workflow_call:
+    inputs:
+      artifact:
+        type: string
+        required: true
+      revision:
+        type: string
+        required: true
+      source:
+        type: string
+        required: true
+    outputs:
+      url:
+        value: ${{ jobs.deploy.outputs.url }}
+
+jobs:
+  deploy:
+    name: Deploy performance dashboard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    outputs:
+      url: ${{ steps.deployment.outputs.page_url }}
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Check that the site source and archive are still current
+        id: archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCHIVE_REVISION: ${{ inputs.revision }}
+          SITE_SOURCE: ${{ inputs.source }}
+        run: |
+          current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/gh-pages" --jq .object.sha)
+          main=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [[ "$current" == "$ARCHIVE_REVISION" && "$main" == "$SITE_SOURCE" ]]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::A later archive or main update superseded this deployment"
+          fi
+      - uses: actions/deploy-pages@v4
+        id: deployment
+        if: steps.archive.outputs.current == 'true'
+        with:
+          artifact_name: ${{ inputs.artifact }}
