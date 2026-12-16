@@ -87,6 +87,14 @@ jobs:
           name: perf-raw-${{ matrix.commit }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/performance/raw/*.json
           retention-days: 30
+      - name: Upload PR comparison data
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          name: perf-report-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/performance/report.json
+          retention-days: 30
+          if-no-files-found: error
       - name: Upload main history record
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v7
@@ -135,33 +143,12 @@ jobs:
             exit 1
           fi
 
-          if git show-ref --verify --quiet refs/remotes/origin/gh-pages; then
-            git worktree add --detach "$state" refs/remotes/origin/gh-pages
-          else
-            git worktree add --orphan -b gh-pages "$state"
-          fi
-          mkdir -p "$site"
-          cp benchmarks/dashboard/{index.html,dashboard.js,style.css} "$site"
+          source benchmarks/ci/pages.sh
+          prepare_pages_state "$state"
           python3 benchmarks/ci/performance.py publish \
             --state "$state" --artifacts "$results" --site "$site" \
             --main HEAD --matrix "$MATRIX"
-
-          git -C "$state" add -- performance-data
-          if ! git -C "$state" diff --cached --quiet; then
-            git -C "$state" -c user.name='github-actions[bot]' \
-              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-              commit -m "Archive benchmark results from run $GITHUB_RUN_ID"
-            git push origin "$(git -C "$state" rev-parse HEAD):refs/heads/gh-pages"
-          fi
-
-          # Keep the older dashboard available at its existing URL.
-          if [[ -d "$state/dev/bench" ]]; then
-            mkdir -p "$site/dev"
-            cp -R "$state/dev/bench" "$site/dev/"
-          fi
-          echo "artifact=github-pages-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
-          echo "revision=$(git -C "$state" rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          echo "source=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          publish_pages_state "$state" performance-data
       - uses: actions/upload-pages-artifact@v5
         with:
           name: ${{ steps.site.outputs.artifact }}
@@ -169,34 +156,13 @@ jobs:
           retention-days: 7
 
   deploy:
-    name: Deploy performance dashboard
     needs: archive
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    uses: ./.github/workflows/performance-deploy.yml
     permissions:
       contents: read
       pages: write
       id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - name: Check that the site source and archive are still current
-        id: archive
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ARCHIVE_REVISION: ${{ needs.archive.outputs.revision }}
-          SITE_SOURCE: ${{ needs.archive.outputs.source }}
-        run: |
-          current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/gh-pages" --jq .object.sha)
-          main=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
-          if [[ "$current" == "$ARCHIVE_REVISION" && "$main" == "$SITE_SOURCE" ]]; then
-            echo "current=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice::A later archive or main update superseded this deployment"
-          fi
-      - uses: actions/deploy-pages@v4
-        id: deployment
-        if: steps.archive.outputs.current == 'true'
-        with:
-          artifact_name: ${{ needs.archive.outputs.artifact }}
+    with:
+      artifact: ${{ needs.archive.outputs.artifact }}
+      revision: ${{ needs.archive.outputs.revision }}
+      source: ${{ needs.archive.outputs.source }}

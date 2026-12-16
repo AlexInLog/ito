@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Benchmark comparison · ito</title>
+  <style>
+    :root { color-scheme: dark; font: 16px/1.5 system-ui, sans-serif; background: #101318; color: #e9eef4; }
+    * { box-sizing: border-box; }
+    body { width: min(94%, 76rem); margin: 3rem auto; }
+    header, section { border-bottom: 1px solid #364252; padding-bottom: 1rem; margin-bottom: 1.25rem; }
+    h1 { font-size: clamp(2rem, 5vw, 3.2rem); line-height: 1.1; margin: .25rem 0 .6rem; }
+    p { margin: .35rem 0; }
+    .accent { color: #76ddca; }
+    .muted, label { color: #a7b3c2; }
+    .controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: .75rem; }
+    label { display: block; font-size: .85rem; }
+    input, select {
+      display: block; width: 100%; margin-top: .25rem; padding: .5rem;
+      background: #181d24; color: inherit; border: 1px solid #435164; border-radius: .35rem; font: inherit;
+    }
+    input:focus-visible, select:focus-visible { outline: 2px solid #76ddca; outline-offset: 2px; }
+    .table { overflow-x: auto; }
+    table { border-collapse: collapse; width: 100%; font-size: .86rem; }
+    th, td { padding: .65rem .6rem; border-bottom: 1px solid #303b48; text-align: left; }
+    th { background: #202630; }
+    td:not(:first-child), th { white-space: nowrap; }
+    code { overflow-wrap: anywhere; }
+    .group { display: block; color: #a7b3c2; font-size: .75rem; }
+    .slower { color: #ffa58f; }
+    .faster { color: #88dbab; }
+    .mixed { color: #f3cb83; }
+    @media (max-width: 40rem) { body { margin-top: 1.5rem; } }
+  </style>
+</head>
+<body>
+  <header>
+    <p class="accent">ito / Pull request</p>
+    <h1>Benchmark comparison</h1>
+    <p id="revisions"></p>
+    <p id="library" class="muted" hidden></p>
+    <p id="status" role="status">Loading benchmark comparison…</p>
+  </header>
+  <noscript>Enable JavaScript to filter and sort the benchmark results.</noscript>
+  <section id="filters" aria-label="Report filters" hidden>
+    <div class="controls">
+      <label>Benchmark <input id="search" type="search" placeholder="Search by name"></label>
+      <label>Group <select id="group"><option value="">All groups</option></select></label>
+      <label>Measurement <select id="metric"><option value="cpu">CPU time</option><option value="wall">Wall time</option></select></label>
+      <label>Result <select id="outcome"><option value="">All results</option></select></label>
+      <label>Sort <select id="sort"><option value="change">Largest change</option><option value="name">Name</option></select></label>
+    </div>
+    <p id="counts" class="muted" aria-live="polite"></p>
+    <p id="advisory" class="muted"></p>
+  </section>
+  <div id="table" class="table" hidden>
+    <table aria-label="Benchmark results">
+      <thead><tr><th>Benchmark</th><th>Base</th><th>PR</th><th>Change</th><th>Timing pairs</th><th>Result</th></tr></thead>
+      <tbody id="results"></tbody>
+    </table>
+  </div>
+  <script>
+    "use strict";
+    async function load() {
+      const byId = id => document.getElementById(id);
+      const numberParam = new URLSearchParams(location.search).get("number");
+      if (!numberParam || !/^[1-9][0-9]{0,15}$/.test(numberParam)) throw new Error("Missing pull request number");
+      const response = await fetch(`${numberParam}.json`, { cache: "no-cache" });
+      if (!response.ok) throw new Error("Report unavailable");
+      const data = await response.json();
+      const entries = Object.entries(data.measurements);
+      const controls = ["search", "group", "metric", "outcome", "sort"].map(byId);
+      const [search, group, metric, outcome, sort] = controls;
+      const number = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 4 });
+      const time = value => value === undefined ? "—" : `${number.format(value)} ns`;
+      const percent = value => value === undefined ? "—" : `${value > 0 ? "+" : ""}${value.toFixed(1)}%`;
+
+      function groupOf(name) {
+        if (/^bm_(baseline|small_std|big_std)/.test(name)) return "Baselines";
+        if (/future|promise/.test(name)) return "Futures";
+        if (/task/.test(name)) return "Tasks";
+        if (/call_soon/.test(name)) return "Scheduled callbacks";
+        if (/coro/.test(name)) return "Coroutines";
+        return "Other";
+      }
+
+      byId("revisions").textContent = `${data.baseline.slice(0, 12)} → ${data.commit.slice(0, 12)} · ${data.runner.cpu}`;
+      if (data.runner.baseline_benchmark !== data.runner.benchmark) {
+        const library = byId("library");
+        library.textContent = `Benchmark library changed from ${data.runner.baseline_benchmark} to ${data.runner.benchmark}. Paired deltas are omitted.`;
+        library.hidden = false;
+      }
+      byId("advisory").textContent = `Advisory band ±${data.advisory}%. Both timing pairs must agree to flag a change. Positive deltas mean longer per-iteration time.`;
+
+      for (const name of [...new Set(entries.map(([name]) => groupOf(name)))].sort()) group.add(new Option(name));
+      for (const [key, label] of Object.entries(data.labels)) outcome.add(new Option(label, key));
+
+      function render() {
+        const query = search.value.trim().toLowerCase();
+        const selectedMetric = metric.value;
+        const result = row => row.status === "paired" ? row[selectedMetric].signal : row.status;
+        const matches = entries.filter(([name, row]) =>
+          name.toLowerCase().includes(query) && (!group.value || groupOf(name) === group.value)
+          && (!outcome.value || result(row) === outcome.value));
+        matches.sort((a, b) => sort.value === "name" ? a[0].localeCompare(b[0])
+          : Math.abs(b[1][selectedMetric].delta ?? 0) - Math.abs(a[1][selectedMetric].delta ?? 0)
+            || a[0].localeCompare(b[0]));
+
+        const rows = document.createDocumentFragment();
+        for (const [name, entry] of matches) {
+          const measurement = entry[selectedMetric];
+          const classification = result(entry);
+          const row = rows.appendChild(document.createElement("tr"));
+          const title = document.createElement("code");
+          title.textContent = name;
+          const family = document.createElement("span");
+          family.className = "group";
+          family.textContent = groupOf(name);
+          row.insertCell().append(title, family);
+          row.insertCell().textContent = time(measurement.base);
+          row.insertCell().textContent = time(measurement.candidate);
+          const change = row.insertCell();
+          change.textContent = percent(measurement.delta);
+          change.className = classification;
+          row.insertCell().textContent = measurement.batches?.map(percent).join(" / ") ?? "—";
+          row.insertCell().textContent = data.labels[classification];
+        }
+        byId("counts").textContent = `${matches.length} of ${entries.length} benchmarks`;
+        byId("results").replaceChildren(rows);
+      }
+
+      for (const control of controls) control.addEventListener(control === search ? "input" : "change", render);
+      render();
+      byId("status").hidden = true;
+      byId("filters").hidden = false;
+      byId("table").hidden = false;
+    }
+
+    load().catch(() => {
+      document.getElementById("status").textContent = "This benchmark report is unavailable.";
+    });
+  </script>
+</body>
+</html>

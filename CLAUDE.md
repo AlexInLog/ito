@@ -141,6 +141,9 @@ Repo: https://github.com/AlexInLog/ito
 - `performance.yml` compares the proposed PR merge with its first parent on the same runner. A `main` push compares
   each new first-parent commit with its parent. The Actions summary reports the results and the main workflow archives
   records on `gh-pages` before deploying the Pages dashboard. See [publishing and replay](README.md#publishing-and-replay).
+- `performance-comment.yml` publishes a PR report from validated benchmark JSON and updates the bot comment.
+  Keep the Pages template and the jobs with repository write access on trusted main. Main history and PR reports
+  share the same Pages publication queue.
 - Coverage: llvm-cov → SonarQube (`sonar.cfamily.compile-commands` fed from `build/compile_commands.json`).
 
 ## Code style

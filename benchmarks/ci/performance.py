@@ -8,6 +8,7 @@ import math
 import os
 from pathlib import Path
 import re
+import shutil
 from statistics import median
 import subprocess
 
@@ -15,6 +16,10 @@ UNIT_TO_NS = {"ns": 1, "us": 1_000, "ms": 1_000_000, "s": 1_000_000_000}
 METRICS = {"cpu": "cpu_time", "wall": "real_time"}
 ADVISORY_PERCENT = 5
 SHA = re.compile(r"[0-9a-f]{40}")
+RESULT_LABELS = {
+    "slower": "Slower", "faster": "Faster", "mixed": "Mixed", "steady": "Within band",
+    "incomparable": "Incomparable", "added": "Added", "removed": "Removed",
+}
 
 
 def git(*args):
@@ -127,20 +132,31 @@ def benchmark_engine(directory, context):
     return f'{engine} {context.get("library_version", "")}'.strip()
 
 
+def overview(measurements):
+    counts = dict.fromkeys(RESULT_LABELS, 0)
+    ranked = {"slower": [], "faster": []}
+    for name, row in measurements.items():
+        cpu = row["cpu"]
+        outcome = cpu["signal"] if row["status"] == "paired" else row["status"]
+        counts[outcome] += 1
+        if outcome in ranked:
+            ranked[outcome].append({"name": name, "delta": cpu["delta"], "base": cpu["base"],
+                                    "candidate": cpu["candidate"]})
+    for group in ranked.values():
+        group.sort(key=lambda row: -abs(row["delta"]))
+    return {"counts": counts, "top": ranked["slower"][:3] + ranked["faster"][:3]}
+
+
 def summary(result, url):
     rows = result["measurements"]
-    labels = {"slower": "Slower", "faster": "Faster", "mixed": "Mixed", "steady": "Within band"}
-    counts = {key: sum(row["cpu"].get("signal") == key for row in rows.values()) for key in labels}
+    counts = overview(rows)["counts"]
     lines = [
         "## Performance comparison",
         "",
         f'[{result["baseline"][:12]}]({url}/commit/{result["baseline"]}) → '
         f'[{result["commit"][:12]}]({url}/commit/{result["commit"]}) on {display_name(result["runner"]["cpu"])}',
         "",
-        " · ".join(f"{count} {labels[key].lower()}" for key, count in counts.items())
-        + f' · {sum(row["status"] == "incomparable" for row in rows.values())} incomparable'
-        + f' · {sum(row["status"] == "added" for row in rows.values())} added'
-        + f' · {sum(row["status"] == "removed" for row in rows.values())} removed',
+        " · ".join(f"{count} {RESULT_LABELS[key].lower()}" for key, count in counts.items()),
         "",
         f'Advisory band ±{ADVISORY_PERCENT}%. “Slower” and “Faster” require agreement in both CPU timing pairs. '
         "Positive deltas mean longer per-iteration time. Raw repetitions are in the workflow artifacts.",
@@ -167,7 +183,7 @@ def summary(result, url):
         cpu = row["cpu"]
         before = f'{cpu["base"]:.4g}' if "base" in cpu else "—"
         after = f'{cpu["candidate"]:.4g}' if "candidate" in cpu else "—"
-        label = labels[cpu["signal"]] if row["status"] == "paired" else row["status"].capitalize()
+        label = RESULT_LABELS[cpu["signal"] if row["status"] == "paired" else row["status"]]
         lines.append(f'| {display_name(name)} | {before} | {after} | {delta(cpu)} | {delta(row["wall"])} | {label} |')
     return "\n".join(lines) + "\n"
 
@@ -222,7 +238,8 @@ def measure(args):
         },
         "measurements": measurements,
     }
-    write_json(args.output / f"{args.commit}.json", result)
+    filename = "report.json" if os.environ.get("GITHUB_EVENT_NAME") == "pull_request" else f"{args.commit}.json"
+    write_json(args.output / filename, result)
     with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as file:
         file.write(summary(result, f'{os.environ["GITHUB_SERVER_URL"]}/{os.environ["GITHUB_REPOSITORY"]}'))
 
@@ -267,16 +284,31 @@ def write_site_history(site, repository, history):
     })
 
 
-def publish(args):
-    archive = args.state / "performance-data"
-    planned_commits = {entry["commit"] for entry in json.loads(args.matrix)["include"]}
-    archive_results(archive, args.artifacts, planned_commits)
+def build_site(state, site, main):
+    source = Path(__file__).resolve().parent
+    shutil.copytree(source.parent / "dashboard", site, dirs_exist_ok=True)
+    if (state / "dev/bench").is_dir():
+        shutil.copytree(state / "dev/bench", site / "dev/bench")
+
+    reports = site / "pr"
+    reports.mkdir()
+    shutil.copyfile(source / "report.html", reports / "index.html")
+    for path in (state / "performance-prs").glob("*.json"):
+        shutil.copyfile(path, reports / path.name)
+
+    archive = state / "performance-data"
     by_commit = {path.stem: read_json(path) for path in archive.glob("*.json")}
     # Use main's first-parent ordering even when a historical run arrives late.
-    history = [by_commit[sha] for sha in git("rev-list", "--first-parent", "--reverse", args.main).splitlines()
+    history = [by_commit[sha] for sha in git("rev-list", "--first-parent", "--reverse", main).splitlines()
                if sha in by_commit]
     repository = f'{os.environ["GITHUB_SERVER_URL"]}/{os.environ["GITHUB_REPOSITORY"]}'
-    write_site_history(args.site, repository, history)
+    write_site_history(site, repository, history)
+
+
+def publish(args):
+    planned_commits = {entry["commit"] for entry in json.loads(args.matrix)["include"]}
+    archive_results(args.state / "performance-data", args.artifacts, planned_commits)
+    build_site(args.state, args.site, args.main)
 
 
 def main():
