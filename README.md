@@ -149,7 +149,7 @@ examples and run them as tests: each one checks its own result and exits non-zer
 ## Roadmap
 
 - [ ] Work-stealing multi-threaded scheduler
-- [ ] `io_uring`-based reactor for async I/O
+- [ ] `epoll/io_uring`-based reactor for async I/O
 - [x] Timers / sleep
 - [ ] Cancellation
 - [ ] Structured concurrency helpers (`join`, `select`, task groups)
@@ -233,19 +233,6 @@ CPU changes, and a stable link to the interactive report. That link serves the l
 report for the PR after Pages deploys it, including when a later workflow publishes the site.
 The report supports name, group, and result filters, CPU and wall-time views, and sorting.
 Trusted code on `main` computes the published deltas from the PR run's per-batch timings.
-
-### Publishing and replay
-
-Set **Settings → Pages → Build and deployment → Source** to **GitHub Actions**. The workflow stores
-one versioned JSON record per commit under `performance-data/` on `gh-pages` and deploys a static
-site from those records. It uses the repository's built-in token. Allow Actions to push to
-`gh-pages` if branch rules restrict it, and allow `main` to deploy to the `github-pages` environment.
-The [older Catch2 dashboard](https://alexinlog.github.io/ito/dev/bench/) remains at its original path.
-
-To remeasure or fill a gap, run **Actions → Performance → Run workflow** on `main` with the commit
-SHA, or leave it blank for the current tip. The target must be on main's first-parent history and
-both revisions must build a JSON-capable Google Benchmark suite. Commits from before the Google
-Benchmark migration may need the older dashboard instead.
 
 ## License
 
