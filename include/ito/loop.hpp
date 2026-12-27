@@ -73,7 +73,7 @@ namespace ito::details
 
         std::chrono::steady_clock::time_point deadline;
         // the sleeping frame's promise, queued once the deadline passes; set when the frame suspends
-        intrusive_ready_node* frame{};
+        auto_discard_ready_node_ptr frame{};
     };
 
     struct loop_internals;
@@ -293,8 +293,8 @@ namespace ito
                 template<std::derived_from<details::base_promise_type> Promise>
                 void await_suspend(std::coroutine_handle<Promise> h)
                 {
-                    auto& l       = loop::current(); // throws before anything is linked
-                    m_timer.frame = &h.promise();
+                    auto& l = loop::current(); // throws before anything is linked
+                    m_timer.frame.set(&h.promise());
                     l.m_timers.push_back_sorted(m_timer, details::timer_node::earlier);
                 }
 
@@ -371,6 +371,19 @@ namespace ito
             static_cast<void>(node.release());
         }
 
+        // Allocates a loop-owned task for a later tick. Prefer create_task() when a caller can keep the
+        // cancellation handle. The loop releases a posted task after task is done, retired or during teardown.
+        // Captured references must remain valid for the coro's lifetime.
+        template<typename T>
+        void spawn(ito::coro<T>&& coro)
+        {
+            ito::details::utils::raii_coroutine_handle<typename ito::coro<T>::promise_type> h = std::move(coro).detach();
+
+            auto& p    = std::move(h).detach().promise();
+            p.detached = true;
+            m_queue.push_back(p);
+        }
+
         [[nodiscard]] static auto sleep_until(std::chrono::steady_clock::time_point deadline) { return sleep_awaitable{deadline}; }
 
         template<typename Rep, typename Period>
@@ -404,7 +417,7 @@ namespace ito
                 if (!m_timers.empty())
                 {
                     const auto now = std::chrono::steady_clock::now();
-                    while (!m_timers.empty() && m_timers.front().deadline <= now) m_queue.push_back(*m_timers.pop_front().frame);
+                    while (!m_timers.empty() && m_timers.front().deadline <= now) m_queue.push_back(*m_timers.pop_front().frame.extract());
 
                     // Nothing moved, so m_timers is still non-empty. A cancelled sleep has already unlinked its timer, so
                     // the front deadline belongs to a frame that's still waiting.

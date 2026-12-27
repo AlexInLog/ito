@@ -68,5 +68,11 @@ namespace ito::details::utils
         {
             return std::coroutine_handle<TargetType>::from_address(get_impl().address());
         }
+
+        template<typename TargetType = TPromise>
+        std::coroutine_handle<TPromise> detach() &&
+        {
+            return std::coroutine_handle<TargetType>::from_address(std::move(*this).detach_impl().address());
+        }
     };
 } // namespace ito::details::utils

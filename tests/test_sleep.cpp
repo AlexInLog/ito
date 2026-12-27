@@ -290,8 +290,8 @@ TEST_CASE("a task destroyed after its timer fired but before it resumed never re
 TEST_CASE("tasks queued or sleeping can outlive their loop")
 {
     // destroying them after the loop must not touch it: the loop's queues unlinked them when it died (ASan checks)
-    std::optional<ito::task<void>> sleeping{};
-    std::optional<ito::task<void>> not_started{};
+    std::optional<ito::task<void>>                  sleeping{};
+    [[maybe_unused]] std::optional<ito::task<void>> not_started{};
     {
         ito::loop loop{};
         loop.run_until_complete([&]() -> ito::coro<> {

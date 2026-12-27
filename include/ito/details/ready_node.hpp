@@ -4,6 +4,7 @@
 
 #include <chrono>
 #include <optional>
+#include <utility>
 
 namespace ito::details
 {
@@ -50,5 +51,47 @@ namespace ito::details
 
         // A scheduled callback clears this pointer when it consumes its payload, even through a const handle.
         mutable const ops* m_ops{}; // NOLINT(cppcoreguidelines-non-private-member-variables-in-classes)
+    };
+
+    class auto_discard_ready_node_ptr
+    {
+    public:
+        explicit auto_discard_ready_node_ptr(intrusive_ready_node* ptr = nullptr)
+            : m_ptr{ptr}
+        {
+        }
+
+        auto_discard_ready_node_ptr(const auto_discard_ready_node_ptr&)            = delete;
+        auto_discard_ready_node_ptr& operator=(const auto_discard_ready_node_ptr&) = delete;
+
+        auto_discard_ready_node_ptr(auto_discard_ready_node_ptr&& o) noexcept
+            : m_ptr(std::exchange(o.m_ptr, nullptr))
+        {
+        }
+
+        auto_discard_ready_node_ptr& operator=(auto_discard_ready_node_ptr&& o) noexcept
+        {
+            if (this != &o)
+                std::swap(m_ptr, o.m_ptr);
+            return *this;
+        }
+
+        ~auto_discard_ready_node_ptr() noexcept
+        {
+            if (m_ptr)
+                m_ptr->discard();
+        }
+
+        void set(intrusive_ready_node* ptr)
+        {
+            if (auto old = std::exchange(m_ptr, ptr))
+                old->discard();
+        }
+        intrusive_ready_node* extract() { return std::exchange(m_ptr, nullptr); }
+
+        explicit operator bool() const { return !!m_ptr; }
+
+    private:
+        intrusive_ready_node* m_ptr{};
     };
 } // namespace ito::details

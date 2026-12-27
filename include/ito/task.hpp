@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ito/details/ready_node.hpp"
 #include <ito/coro.hpp>
 #include <ito/details/utils/raii_coroutine_handle.hpp>
 #include <ito/fwd.hpp>
@@ -27,26 +28,28 @@ namespace ito
         task& operator=(task&&)      = delete;
         task(const task&)            = delete;
 
+        struct awaitable
+        {
+            details::utils::raii_coroutine_handle<> _h;
+
+        private:
+            typename coro<T>::promise_type& cast() { return _h.get<typename coro<T>::promise_type>().promise(); }
+
+        public:
+            constexpr bool await_ready() noexcept { return cast().is_ready(); }
+
+            template<std::derived_from<details::base_promise_type> Promise>
+            auto await_suspend(std::coroutine_handle<Promise> h)
+            {
+                cast().continuation = details::base_promise_type::continuation_t{.h = h, .node = details::auto_discard_ready_node_ptr{&h.promise()}};
+                return;
+            }
+
+            T await_resume() { return cast().get_result(); }
+        };
+
         auto operator co_await() &&
         {
-            struct awaitable
-            {
-                details::utils::raii_coroutine_handle<> _h;
-
-            private:
-                typename coro<T>::promise_type& cast() { return _h.get<typename coro<T>::promise_type>().promise(); }
-
-            public:
-                constexpr bool await_ready() noexcept { return cast().is_ready(); }
-
-                auto await_suspend(std::coroutine_handle<> h) noexcept
-                {
-                    cast().continuation = h;
-                    return;
-                }
-
-                T await_resume() { return cast().get_result(); }
-            };
 
             if (m_h) [[likely]]
                 return awaitable{std::move(m_h)};

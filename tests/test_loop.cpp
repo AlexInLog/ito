@@ -555,3 +555,150 @@ TEST_CASE("moving a queued scheduled_callback keeps its place in the queue")
     }());
     REQUIRE(order == std::vector<int>{1, 2, 3});
 }
+
+TEST_CASE("destroying the loop releases pending spawned task and leaves borrowed handles alive")
+{
+    auto token    = std::make_shared<int>(0);
+    auto callback = [token]() noexcept {
+        ++*token;
+    };
+    std::optional<ito::scheduled_callback<decltype(callback)>> scheduled{};
+    {
+        ito::loop loop{};
+        loop.run_until_complete([&]() -> ito::coro<> {
+            loop.spawn([](std::shared_ptr<int> token) noexcept -> ito::coro<void> {
+                ++*token;
+                co_return;
+            }(token));
+            co_return;
+        }());
+        scheduled.emplace(loop.schedule(std::move(callback)));
+        REQUIRE(*token == 0);
+        REQUIRE(token.use_count() == 3);
+    }
+
+    REQUIRE(*token == 0);
+    REQUIRE(token.use_count() == 2);
+    scheduled.reset();
+    REQUIRE(token.use_count() == 1);
+}
+
+TEST_CASE("destroying the loop releases a suspended spawned coroutine")
+{
+    auto token = std::make_shared<int>(0);
+    {
+        ito::loop loop{};
+        SECTION("sleeping until a future deadline")
+        {
+            loop.spawn([](std::shared_ptr<int> token) -> ito::coro<> {
+                ++*token;
+                co_await ito::async::sleep_for(std::chrono::hours(1));
+            }(token));
+        }
+        SECTION("waiting for an unresolved future")
+        {
+            loop.spawn([](std::shared_ptr<int> token) -> ito::coro<> {
+                auto [promise, future] = ito::async::promise<void>::create();
+                ++*token;
+                co_await std::move(future);
+            }(token));
+        }
+        SECTION("waiting for a queued child task")
+        {
+            loop.spawn([](std::shared_ptr<int> token) -> ito::coro<> {
+                ++*token;
+                co_await ito::loop::current().create_task([]() -> ito::coro<> {
+                    co_return;
+                }());
+            }(token));
+        }
+
+        // The root runs after the spawned coroutine suspends and before any queued child starts.
+        loop.run_until_complete([]() -> ito::coro<> {
+            co_return;
+        }());
+        REQUIRE(*token == 1);
+        REQUIRE(token.use_count() == 2);
+    }
+
+    REQUIRE(token.use_count() == 1);
+}
+
+TEST_CASE("a promise outliving the loop observes the loss of its spawned waiter")
+{
+    auto [promise, future] = ito::async::promise<void>::create();
+    bool started = false;
+    {
+        ito::loop loop{};
+        loop.spawn([](ito::async::future<void> future, bool& started) -> ito::coro<> {
+            started = true;
+            co_await std::move(future);
+        }(std::move(future), started));
+
+        loop.run_until_complete([]() -> ito::coro<> {
+            co_return;
+        }());
+        REQUIRE(started);
+        REQUIRE_FALSE(promise.is_settled());
+    }
+
+    REQUIRE(promise.is_settled());
+}
+
+TEST_CASE("spawned coro could be awaited inside via future")
+{
+    auto      token = std::make_shared<int>();
+    ito::loop loop{};
+    loop.run_until_complete([&]() -> ito::coro<> {
+        auto [p_before, f_before] = ito::async::promise<void>::create();
+        auto [p_main, f_main]     = ito::async::promise<void>::create();
+        auto [p_after, f_after]   = ito::async::promise<void>::create();
+
+        auto coro = [&](auto) noexcept -> ito::coro<void> {
+            p_before.set_result();
+            co_await std::move(f_main);
+            p_after.set_result();
+        };
+        loop.spawn(coro(token));
+
+        co_await std::move(f_before);
+        p_main.set_result();
+        co_await std::move(f_after);
+
+        co_return;
+    }());
+
+    REQUIRE(token.use_count() == 1);
+}
+
+TEST_CASE("spawned coro could be awaited inside via coro")
+{
+    ito::loop loop{};
+    auto      token = std::make_shared<int>();
+    loop.run_until_complete([&]() -> ito::coro<> {
+        auto [p_before, f_before] = ito::async::promise<void>::create();
+        auto [p_main, f_main]     = ito::async::promise<void>::create();
+        auto [p_after, f_after]   = ito::async::promise<void>::create();
+
+        auto coro = [&](auto) noexcept -> ito::coro<void> {
+            p_before.set_result();
+
+            auto inner = [&]() noexcept -> ito::coro<void> {
+                co_await std::move(f_main);
+                co_return;
+            };
+            co_await inner();
+            p_after.set_result();
+        };
+        loop.spawn(coro(token));
+
+        co_await std::move(f_before);
+        p_main.set_result();
+        co_await std::move(f_after);
+
+        co_return;
+    }());
+
+    REQUIRE(token.use_count() == 1);
+}
+
