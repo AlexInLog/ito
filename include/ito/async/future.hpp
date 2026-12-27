@@ -28,16 +28,13 @@ namespace ito::async
             ito::details::utils::outcome<T> value{};
             // The awaiting frame's ready-queue node. This state lives in the awaitable, in that same frame, so the
             // pointer can't outlive the frame. Null until a coroutine awaits, and again once its resume is queued.
-            ito::details::intrusive_ready_node* continuation{};
+            ito::details::auto_discard_ready_node_ptr continuation{};
 
             // Queues the awaiting frame and clears `continuation` in the same step. That's what keeps a frame from
             // being queued twice: once its node has been popped and run, the node no longer says whether it's
             // waiting on this future, so "is it already linked?" can't stand in for this. Callers check that a
             // continuation is set: it keeps this out of the resolve path's inlining budget twice.
-            void schedule_continuation(ito::loop& loop) noexcept
-            {
-                ito::details::loop_internals::schedule(loop, *std::exchange(continuation, nullptr));
-            }
+            void schedule_continuation(ito::loop& loop) noexcept { ito::details::loop_internals::schedule(loop, *continuation.extract()); }
         };
 
         // Kept in its own function so that the awaitable steps below stay small enough to be inlined
@@ -155,7 +152,7 @@ namespace ito::async
             {
             }
 
-            ~awaitable() noexcept { obj->continuation = nullptr; }
+            ~awaitable() noexcept { obj->continuation.extract(); }
 
             awaitable(const awaitable&)            = delete;
             awaitable& operator=(const awaitable&) = delete;
@@ -169,7 +166,7 @@ namespace ito::async
             template<std::derived_from<ito::details::base_promise_type> Promise>
             void await_suspend(std::coroutine_handle<Promise> h) noexcept
             {
-                obj->continuation = &h.promise();
+                obj->continuation.set(&h.promise());
             }
 
             T await_resume() { return obj->value.get_result(); }

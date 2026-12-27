@@ -26,21 +26,30 @@ namespace ito
             base_promise_type& operator=(const base_promise_type&) = delete;
             base_promise_type& operator=(base_promise_type&&)      = delete;
 
-            std::coroutine_handle<> continuation = std::noop_coroutine();
+            struct continuation_t
+            {
+                std::coroutine_handle<>     h = std::noop_coroutine();
+                auto_discard_ready_node_ptr node{};
+            };
+
+            continuation_t continuation{};
+            bool           detached{};
 
             static constexpr std::suspend_always initial_suspend() noexcept { return {}; }
 
-            [[nodiscard]] auto final_suspend() const noexcept
+            [[nodiscard]] auto final_suspend() noexcept
             {
                 struct awaitable
                 {
                     std::coroutine_handle<> continuation{};
+                    bool                    detached{};
 
-                    static constexpr bool await_ready() noexcept { return false; }
+                    constexpr bool        await_ready() noexcept { return detached; }
                     [[nodiscard]] auto    await_suspend(std::coroutine_handle<>) const noexcept { return continuation; }
                     static constexpr void await_resume() noexcept { }
                 };
-                return awaitable{continuation};
+                continuation.node.extract();
+                return awaitable{.continuation = continuation.h, .detached = detached};
             }
 
         protected:
@@ -129,26 +138,34 @@ namespace ito
                 std::coroutine_handle<promise_type>::from_promise(static_cast<promise_type&>(self)).resume();
             }
 
-            constexpr static details::intrusive_ready_node::ops g_S_OPS{.invoke = &invoke};
+            static void discard(details::intrusive_ready_node& self) noexcept
+            {
+                auto& s = static_cast<promise_type&>(self);
+                if (s.detached)
+                    std::coroutine_handle<promise_type>::from_promise(s).destroy();
+            }
+
+            constexpr static details::intrusive_ready_node::ops g_S_OPS{.invoke = &invoke, .discard = &discard};
         };
 
-        auto operator co_await() &&
+        struct awaitable
         {
-            struct awaitable
+            details::utils::raii_coroutine_handle<promise_type> _h;
+
+            constexpr bool await_ready() noexcept { return _h->is_ready(); }
+
+            template<std::derived_from<details::base_promise_type> Promise>
+            auto await_suspend(std::coroutine_handle<Promise> h)
             {
-                details::utils::raii_coroutine_handle<promise_type> _h;
+                _h->continuation =
+                    details::base_promise_type::continuation_t{.h = h, .node = details::auto_discard_ready_node_ptr{&h.promise()}};
+                return _h.get();
+            }
+            T await_resume() { return _h->get_result(); }
+        };
 
-                constexpr bool await_ready() noexcept { return _h->is_ready(); }
-                auto           await_suspend(std::coroutine_handle<> h) noexcept
-                {
-                    _h->continuation = h;
-                    return _h.get();
-                }
-                T await_resume() { return _h->get_result(); }
-            };
 
-            return awaitable{std::move(*this).detach()};
-        }
+        auto operator co_await() && { return awaitable{std::move(*this).detach()}; }
 
     private:
         explicit coro(std::coroutine_handle<promise_type> h)
