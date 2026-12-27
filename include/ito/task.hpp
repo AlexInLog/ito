@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ito/details/ready_node.hpp"
+
 #include <ito/coro.hpp>
 #include <ito/details/utils/raii_coroutine_handle.hpp>
 #include <ito/fwd.hpp>
@@ -41,7 +42,8 @@ namespace ito
             template<std::derived_from<details::base_promise_type> Promise>
             auto await_suspend(std::coroutine_handle<Promise> h)
             {
-                cast().continuation = details::base_promise_type::continuation_t{.h = h, .node = details::auto_discard_ready_node_ptr{&h.promise()}};
+                cast().continuation =
+                    details::base_promise_type::continuation_t{.h = h, .node = details::auto_discard_ready_node_ptr{&h.promise()}};
                 return;
             }
 

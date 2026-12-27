@@ -627,7 +627,7 @@ TEST_CASE("destroying the loop releases a suspended spawned coroutine")
 TEST_CASE("a promise outliving the loop observes the loss of its spawned waiter")
 {
     auto [promise, future] = ito::async::promise<void>::create();
-    bool started = false;
+    bool started           = false;
     {
         ito::loop loop{};
         loop.spawn([](ito::async::future<void> future, bool& started) -> ito::coro<> {
@@ -701,4 +701,3 @@ TEST_CASE("spawned coro could be awaited inside via coro")
 
     REQUIRE(token.use_count() == 1);
 }
-
