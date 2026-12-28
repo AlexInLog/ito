@@ -196,8 +196,8 @@ TEST_CASE("future basics")
     SECTION("destroying a promise between loop runs delivers broken_future on the next run")
     {
         auto [promise, future] = ito::async::promise<int>::create();
-        bool started = false;
-        auto wait_for_result = [&]() -> ito::coro<int> {
+        bool started           = false;
+        auto wait_for_result   = [&]() -> ito::coro<int> {
             started = true;
             co_return co_await std::move(future);
         };
