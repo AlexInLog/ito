@@ -313,7 +313,7 @@ namespace ito
     public:
         loop() = default;
 
-        loop(loop&&) noexcept        = default;
+        loop(loop&&) noexcept        = delete;
         loop(const loop&)            = delete;
         loop& operator=(loop&&)      = delete;
         loop& operator=(const loop&) = delete;
@@ -321,6 +321,7 @@ namespace ito
         ~loop() noexcept
         {
             while (!m_queue.empty()) m_queue.pop_front().discard();
+            while (!m_waiters_queue.empty()) m_waiters_queue.pop_front().discard();
         }
 
         template<typename T>
@@ -430,6 +431,7 @@ namespace ito
 
     private:
         details::utils::intrusive_queue<details::intrusive_ready_node> m_queue{};
+        details::utils::intrusive_queue<details::intrusive_ready_node> m_waiters_queue{};
         // sorted by deadline, earliest first; equal deadlines fire in the order they were set
         details::utils::intrusive_queue<details::timer_node> m_timers{};
     };
@@ -441,5 +443,15 @@ namespace ito::details
     {
         // Queues `node` to run on a later tick. Can't fail: queuing only links the node.
         static void schedule(loop& l, intrusive_ready_node& node) noexcept { l.m_queue.push_back(node); }
+
+        static void wake_pending(loop* l, intrusive_ready_node& node) noexcept
+        {
+            if (l && node.is_linked()) [[likely]]
+            {
+                node.unlink();
+                l->m_queue.push_back(node);
+            }
+        }
+        static void keep_pending(loop& l, intrusive_ready_node& node) noexcept { l.m_waiters_queue.push_back(node); }
     };
 } // namespace ito::details

@@ -28,15 +28,24 @@ namespace ito::async
             ito::details::utils::outcome<T> value{};
             // The awaiting frame's ready-queue node. This state lives in the awaitable, in that same frame, so the
             // pointer can't outlive the frame. Null until a coroutine awaits, and again once its resume is queued.
-            ito::details::intrusive_ready_node* continuation{};
+            struct node_with_loop
+            {
+                ito::details::intrusive_ready_node* node{};
+                ito::loop*                          loop{};
+
+                explicit operator bool() const { return !!node && !!loop; }
+            };
+
+            node_with_loop continuation{};
 
             // Queues the awaiting frame and clears `continuation` in the same step. That's what keeps a frame from
             // being queued twice: once its node has been popped and run, the node no longer says whether it's
             // waiting on this future, so "is it already linked?" can't stand in for this. Callers check that a
             // continuation is set: it keeps this out of the resolve path's inlining budget twice.
-            void schedule_continuation(ito::loop& loop) noexcept
+            void schedule_continuation() noexcept
             {
-                ito::details::loop_internals::schedule(loop, *std::exchange(continuation, nullptr));
+                if (auto v = std::exchange(continuation, {}))
+                    ito::details::loop_internals::wake_pending(v.loop, *v.node);
             }
         };
 
@@ -76,10 +85,8 @@ namespace ito::async
                 if (const auto ptr = m_value.get())
                 {
                     // looked up before the value changes, so a missing loop throws before anything is set
-                    const auto loop = ptr->continuation ? &ito::loop::current() : nullptr;
                     ptr->value.set_result(std::forward<TT>(v)...);
-                    if (loop)
-                        ptr->schedule_continuation(*loop);
+                    ptr->schedule_continuation();
                 }
             }
 
@@ -87,10 +94,8 @@ namespace ito::async
             {
                 if (const auto ptr = m_value.get())
                 {
-                    const auto loop = ptr->continuation ? &ito::loop::current() : nullptr;
                     ptr->value.set_exception(err);
-                    if (loop)
-                        ptr->schedule_continuation(*loop);
+                    ptr->schedule_continuation();
                 }
             }
 
@@ -129,11 +134,8 @@ namespace ito::async
                     }
                 }
 
-                if (!ptr->continuation) [[likely]]
-                    return;
-
-                if (const auto loop = ito::loop::try_current()) [[likely]]
-                    ptr->schedule_continuation(*loop);
+                if (ptr->continuation) [[unlikely]]
+                    ptr->schedule_continuation();
             }
 
         private:
@@ -155,7 +157,7 @@ namespace ito::async
             {
             }
 
-            ~awaitable() noexcept { obj->continuation = nullptr; }
+            ~awaitable() noexcept { obj->continuation = {}; }
 
             awaitable(const awaitable&)            = delete;
             awaitable& operator=(const awaitable&) = delete;
@@ -169,7 +171,8 @@ namespace ito::async
             template<std::derived_from<ito::details::base_promise_type> Promise>
             void await_suspend(std::coroutine_handle<Promise> h) noexcept
             {
-                obj->continuation = &h.promise();
+                obj->continuation = {.node = &h.promise(), .loop = &ito::loop::current()};
+                ito::details::loop_internals::keep_pending(*obj->continuation.loop, *obj->continuation.node);
             }
 
             T await_resume() { return obj->value.get_result(); }

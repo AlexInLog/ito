@@ -193,6 +193,33 @@ TEST_CASE("future basics")
         );
     }
 
+    SECTION("destroying a promise between loop runs delivers broken_future on the next run")
+    {
+        auto [promise, future] = ito::async::promise<int>::create();
+        bool started = false;
+        auto wait_for_result = [&]() -> ito::coro<int> {
+            started = true;
+            co_return co_await std::move(future);
+        };
+        auto task = loop.create_task(wait_for_result());
+        loop.run_until_complete([]() -> ito::coro<> {
+            co_return;
+        }());
+        REQUIRE(started);
+        REQUIRE_FALSE(promise.is_settled());
+
+        {
+            auto discard = std::move(promise);
+        }
+
+        REQUIRE_THROWS_AS(
+            loop.run_until_complete([&]() -> ito::coro<int> {
+                co_return co_await std::move(task);
+            }()),
+            ito::exceptions::broken_future
+        );
+    }
+
     SECTION("destroy promise while a task is still suspended awaiting its future -> broken_future")
     {
         auto [promise, future] = ito::async::promise<int>::create();

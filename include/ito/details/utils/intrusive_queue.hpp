@@ -35,7 +35,6 @@ namespace ito::details::utils
 
         friend class intrusive_queue_base;
 
-    private:
         void unlink() noexcept
         {
             m_next->m_prev = m_prev;
@@ -44,6 +43,7 @@ namespace ito::details::utils
             m_prev         = this;
         }
 
+    private:
         void insert_before(intrusive_queue_node& pos) noexcept
         {
             m_next = &pos;
