@@ -173,9 +173,8 @@ namespace ito::async
             {
                 auto loop = ito::loop::try_current();
                 ITO_ASSERT(loop);
-                Promise& promise  = h.promise();
-                obj->continuation = {.node = &promise, .loop = loop};
-                ito::details::loop_internals::keep_pending(*loop, promise);
+                obj->continuation = {.node = &h.promise(), .loop = loop};
+                ito::details::loop_internals::keep_pending(*loop, *obj->continuation.node);
             }
 
             T await_resume() { return obj->value.get_result(); }
