@@ -171,8 +171,11 @@ namespace ito::async
             template<std::derived_from<ito::details::base_promise_type> Promise>
             void await_suspend(std::coroutine_handle<Promise> h) noexcept
             {
-                obj->continuation = {.node = &h.promise(), .loop = &ito::loop::current()};
-                ito::details::loop_internals::keep_pending(*obj->continuation.loop, *obj->continuation.node);
+                auto loop = ito::loop::try_current();
+                ITO_ASSERT(loop);
+                auto p            = &h.promise();
+                obj->continuation = {.node = p, .loop = loop};
+                ito::details::loop_internals::keep_pending(*loop, *p);
             }
 
             T await_resume() { return obj->value.get_result(); }
