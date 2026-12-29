@@ -63,6 +63,24 @@ What's *not* here yet (see [Roadmap](#roadmap)): multi-threading, work-stealing,
 - Resolving or destroying a `promise<T>` never resumes the coroutine awaiting its `future<T>` inside that call: the
   resume is queued behind whatever is already scheduled.
 
+### Future waiter lifetime
+
+Await a pending future on a running ito loop. Keep that loop alive until the promise queues the resume or
+you cancel the waiter by destroying its owning task. This also applies when the task awaits a child coroutine
+that waits on the future. Declaring the loop before the task handle gives them the required destruction order.
+
+On the same thread, you can resolve or destroy the promise between `run_until_complete()` calls. The next run
+of that loop can then deliver the result, exception, or `broken_future`. Destroying the loop with a pending
+future waiter violates the lifetime contract. Later promise resolution or destruction can access a dangling
+loop pointer.
+
+### Runtime checks
+
+`ITO_DEBUG=1` enables ito assertions and tracks pending future waiters so loop teardown can detect lifetime
+violations. It defaults to `0` when `NDEBUG` is defined and `1` otherwise. To enable checks in an optimized
+build, add `-DITO_DEBUG=1` to the compiler flags or use `target_compile_definitions(my_app PRIVATE ITO_DEBUG=1)`.
+Use the same value in every translation unit that includes ito because it changes the layout of `ito::loop`.
+
 ### Example
 
 ```cpp

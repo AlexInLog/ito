@@ -1,5 +1,6 @@
 #pragma once
 
+#include <ito/assert.hpp>
 #include <ito/details/utils/outcome.hpp>
 #include <ito/details/utils/trackable.hpp>
 #include <ito/fwd.hpp>
@@ -26,26 +27,28 @@ namespace ito::async
         struct future_state
         {
             ito::details::utils::outcome<T> value{};
-            // The awaiting frame's ready-queue node. This state lives in the awaitable, in that same frame, so the
-            // pointer can't outlive the frame. Null until a coroutine awaits, and again once its resume is queued.
+            // The node belongs to the frame containing this awaitable. The loop is borrowed while the wait is pending
+            // so even a promise destroyed between runs can queue broken_future on the original loop.
             struct node_with_loop
             {
                 ito::details::intrusive_ready_node* node{};
                 ito::loop*                          loop{};
 
-                explicit operator bool() const { return !!node && !!loop; }
+                explicit operator bool() const { return node != nullptr; }
             };
 
             node_with_loop continuation{};
 
-            // Queues the awaiting frame and clears `continuation` in the same step. That's what keeps a frame from
-            // being queued twice: once its node has been popped and run, the node no longer says whether it's
-            // waiting on this future, so "is it already linked?" can't stand in for this. Callers check that a
-            // continuation is set: it keeps this out of the resolve path's inlining budget twice.
+            // Claim the continuation once so resolving and then destroying the promise cannot queue two resumes.
             void schedule_continuation() noexcept
             {
                 if (auto v = std::exchange(continuation, {}))
-                    ito::details::loop_internals::wake_pending(v.loop, *v.node);
+                {
+#if ITO_DEBUG
+                    v.node->unlink();
+#endif
+                    ito::details::loop_internals::schedule(*v.loop, *v.node);
+                }
             }
         };
 
@@ -84,7 +87,6 @@ namespace ito::async
             {
                 if (const auto ptr = m_value.get())
                 {
-                    // looked up before the value changes, so a missing loop throws before anything is set
                     ptr->value.set_result(std::forward<TT>(v)...);
                     ptr->schedule_continuation();
                 }
@@ -174,7 +176,9 @@ namespace ito::async
                 auto loop = ito::loop::try_current();
                 ITO_ASSERT(loop);
                 obj->continuation = {.node = &h.promise(), .loop = loop};
+#if ITO_DEBUG
                 ito::details::loop_internals::keep_pending(*loop, *obj->continuation.node);
+#endif
             }
 
             T await_resume() { return obj->value.get_result(); }
