@@ -21,9 +21,9 @@ namespace ito::details
         throw ito::exceptions::invalid_condition{reason};
     }
 
-    [[noreturn]] inline void assertion_failed(const char* condition, const char* file, int line) noexcept
+    [[noreturn]] inline void assertion_failed(const char* message) noexcept
     {
-        std::fprintf(stderr, "%s:%d: ito assertion failed: %s\n", file, line, condition);
+        std::fputs(message, stderr);
         std::abort();
     }
 } // namespace ito::details
@@ -36,7 +36,10 @@ namespace ito::details
     } while (false)
 
 #if ITO_DEBUG
-    #define ITO_ASSERT(condition) ((condition) ? (void)0 : ::ito::details::assertion_failed(#condition, __FILE__, __LINE__))
+    #define ITO_DETAIL_STRINGIFY_IMPL(value) #value
+    #define ITO_DETAIL_STRINGIFY(value)      ITO_DETAIL_STRINGIFY_IMPL(value)
+    #define ITO_DETAIL_ASSERT_PREFIX         __FILE__ ":" ITO_DETAIL_STRINGIFY(__LINE__) ": ito assertion failed: "
+    #define ITO_ASSERT(condition) ((condition) ? (void)0 : ::ito::details::assertion_failed(ITO_DETAIL_ASSERT_PREFIX #condition "\n"))
 #else
     #define ITO_ASSERT(condition) ((void)0)
 #endif
