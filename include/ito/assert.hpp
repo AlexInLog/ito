@@ -40,7 +40,10 @@ namespace ito::details
 #if ITO_DEBUG
     #define ITO_DETAIL_STRINGIFY_IMPL(value) #value
     #define ITO_DETAIL_STRINGIFY(value)      ITO_DETAIL_STRINGIFY_IMPL(value)
-    #define ITO_DETAIL_ASSERT_PREFIX         std::source_location::current().file_name() ":" ITO_DETAIL_STRINGIFY(std::source_location::current().line()) ": ito assertion failed: "
+    #define ITO_DETAIL_ASSERT_PREFIX                                          \
+        std::source_location::current().file_name() ":" ITO_DETAIL_STRINGIFY( \
+            std::source_location::current().line()                            \
+        ) ": ito assertion failed: "
     #define ITO_ASSERT(condition) ((condition) ? (void)0 : ::ito::details::assertion_failed(ITO_DETAIL_ASSERT_PREFIX #condition "\n"))
 #else
     #define ITO_ASSERT(condition) ((void)0)
