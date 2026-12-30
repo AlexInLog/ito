@@ -16,10 +16,6 @@
     #endif
 #endif
 
-#if ITO_DEBUG
-    #include <source_location>
-#endif
-
 namespace ito::details
 {
     [[noreturn]] inline void throw_ensure(const char* reason)
