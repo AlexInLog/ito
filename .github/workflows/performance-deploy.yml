@@ -45,7 +45,7 @@ jobs:
           else
             echo "::notice::A later archive or main update superseded this deployment"
           fi
-      - uses: actions/deploy-pages@v4
+      - uses: actions/deploy-pages@v5
         id: deployment
         if: steps.archive.outputs.current == 'true'
         with:
